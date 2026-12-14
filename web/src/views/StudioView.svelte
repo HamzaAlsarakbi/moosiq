@@ -113,13 +113,13 @@
   let playing = $state(false);
   let micEnabled = $state(false);
   let midiDeviceName = $state("");
-  let prefsReady = false;
+  let prefsLoadedSlug = "";
 
   $effect(() => {
     if (initialView) view = initialView;
   });
 
-  // Persist per-song choices whenever the user changes a studio control
+  // Persist per-song choices whenever the user changes a studio control (never across a slug transition)
   $effect(() => {
     void mode;
     void view;
@@ -135,7 +135,7 @@
     void loopA;
     void loopB;
     const targetSlug = slug;
-    if (prefsReady && targetSlug) {
+    if (prefsLoadedSlug === targetSlug && targetSlug) {
       saveSongPrefs(targetSlug);
     }
   });
@@ -1078,7 +1078,7 @@
     const seq = ++loadSeq;
     let targetInst = "grand";
     untrack(() => {
-      prefsReady = false;
+      prefsLoadedSlug = "";
       stopAllAudio(instId);
       void setPlaying(false);
       loadErr = "";
@@ -1121,7 +1121,7 @@
         sheetPage = 0;
         hitsCount = 0;
         totalActiveCount = s.notes.filter(isNoteActive).length;
-        prefsReady = true;
+        prefsLoadedSlug = targetSlug;
         syncHud();
         requestAnimationFrame(() => {
           resizeCanvas();
