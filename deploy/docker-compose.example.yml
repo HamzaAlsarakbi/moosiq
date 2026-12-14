@@ -1,0 +1,125 @@
+# moosiq production + public demo stack behind a Cloudflare Tunnel, updated by Watchtower.
+# Copy to docker-compose.yml on the host and supply TUNNEL_TOKEN in .env next to it.
+
+services:
+  moosiq:
+    image: git.sarakbi-group.com/hamza/moosiq:main
+    container_name: moosiq_app
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=16m,uid=65532,gid=65532,mode=0700
+    environment:
+      - MOOSIQ_PUBLIC_URL=https://moosiq.hamzaalsarakbi.com
+      - MOOSIQ_CLIENT_IP_HEADER=CF-Connecting-IP
+    volumes:
+      - moosiq-state:/var/lib/moosiq
+    networks:
+      - moosiq-internal
+    healthcheck:
+      test: ["CMD", "/moosiq-server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  moosiq-demo:
+    image: git.sarakbi-group.com/hamza/moosiq:main
+    container_name: moosiq_demo
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=16m,uid=65532,gid=65532,mode=0700
+    environment:
+      - MOOSIQ_PUBLIC_URL=https://moosiq-demo.hamzaalsarakbi.com
+      - MOOSIQ_CLIENT_IP_HEADER=CF-Connecting-IP
+      - MOOSIQ_DEMO_MODE=true
+    volumes:
+      - moosiq-demo-state:/var/lib/moosiq
+    networks:
+      - moosiq-internal
+    healthcheck:
+      test: ["CMD", "/moosiq-server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
+    container_name: moosiq_cloudflared
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 256
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run
+    networks:
+      - moosiq-internal
+      - moosiq-egress
+    depends_on:
+      - moosiq
+      - moosiq-demo
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  watchtower:
+    image: containrrr/watchtower:1.7.1@sha256:6dd50763bbd632a83cb154d5451700530d1e44200b268a4e9488fefdfcf2b038
+    container_name: moosiq_watchtower
+    restart: unless-stopped
+    environment:
+      - DOCKER_API_VERSION=1.44
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_INCLUDE_RESTARTING=true
+      - WATCHTOWER_POLL_INTERVAL=300
+    command: moosiq_app moosiq_demo
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - moosiq-egress
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  moosiq-state:
+  moosiq-demo-state:
+
+networks:
+  moosiq-internal:
+    internal: true
+  moosiq-egress:

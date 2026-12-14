@@ -1,0 +1,16 @@
+{
+  "name": "moosiq",
+  "short_name": "moosiq",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0c0d0c",
+  "theme_color": "#0c0d0c",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+---
+kind: pipeline
+type: docker
+name: application-checks
+
+platform:
+  os: linux
+  arch: amd64
+
+concurrency:
+  limit: 1
+
+trigger:
+  event:
+    - pull_request
+    - push
+  branch:
+    - main
+
+steps:
+  - name: scan-secrets
+    image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    commands:
+      - trivy fs --scanners secret --exit-code 1 --no-progress --skip-dirs .git --skip-dirs web/node_modules .
+
+  - name: web-checks
+    image: node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    depends_on: [scan-secrets]
+    commands:
+      - cd web
+      - npm ci --ignore-scripts
+      - npm run check
+      - npm run build
+
+  - name: go-checks
+    image: golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
+    depends_on: [scan-secrets]
+    environment:
+      GOTOOLCHAIN: local
+    commands:
+      - go mod verify
+      - go vet ./...
+      - go test -race -v ./...
+
+---
+kind: pipeline
+type: docker
+name: publish-image
+
+platform:
+  os: linux
+  arch: amd64
+
+concurrency:
+  limit: 1
+
+trigger:
+  event:
+    - push
+  branch:
+    - main
+
+depends_on:
+  - application-checks
+
+steps:
+  - name: publish-image
+    image: plugins/docker:21.3.7@sha256:133bd265957b580a8e47ed8959b37e6e89add57b63109cd263af17f6ecbcf3f7
+    settings:
+      registry: git.sarakbi-group.com
+      repo: git.sarakbi-group.com/hamza/moosiq
+      dockerfile: Dockerfile
+      context: .
+      build_args:
+        - BUILDKIT_INLINE_CACHE=1
+        - MOOSIQ_BUILD_NUMBER=${DRONE_BUILD_NUMBER}
+        - MOOSIQ_BUILD_COMMIT=${DRONE_COMMIT_SHA}
+      tags:
+        - ${DRONE_COMMIT_SHA}
+      custom_labels:
+        - org.opencontainers.image.revision=${DRONE_COMMIT_SHA}
+        - org.opencontainers.image.source=https://git.sarakbi-group.com/hamza/moosiq
+        - com.sarakbi-group.moosiq.drone-build=${DRONE_BUILD_NUMBER}
+      artifact_file: .git/ci-image-artifact.json
+      username: hamza
+      password:
+        from_secret: moosiq_package_token
+
+  - name: scan-image
+    image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    depends_on: [publish-image]
+    environment:
+      TRIVY_USERNAME: hamza
+      TRIVY_PASSWORD:
+        from_secret: moosiq_package_token
+    commands:
+      - digest=$$(tr '{},' '\n\n\n' < .git/ci-image-artifact.json | grep -o 'sha256:[0-9a-f]\{64\}' | sort -u)
+      - test "$$(echo "$$digest" | wc -l)" = 1 && test -n "$$digest"
+      - trivy image --image-src remote --scanners vuln --exit-code 1 --severity HIGH,CRITICAL --no-progress --skip-version-check --timeout 10m "git.sarakbi-group.com/hamza/moosiq@$$digest"
+
+  - name: promote-main
+    image: ghcr.io/regclient/regctl:v0.11.7-alpine@sha256:e9e208e2420fbf9fd47ae24ad4dd4ac40089bd4ead05c1ecd763c43e24fd55b5
+    depends_on: [scan-image]
+    environment:
+      REGISTRY_PASSWORD:
+        from_secret: moosiq_package_token
+    commands:
+      - digest=$$(tr '{},' '\n\n\n' < .git/ci-image-artifact.json | grep -o 'sha256:[0-9a-f]\{64\}' | sort -u)
+      - test "$$(echo "$$digest" | wc -l)" = 1 && test -n "$$digest"
+      - printf '%s' "$$REGISTRY_PASSWORD" | regctl registry login git.sarakbi-group.com --user hamza --pass-stdin
+      - regctl image copy "git.sarakbi-group.com/hamza/moosiq@$$digest" git.sarakbi-group.com/hamza/moosiq:main
+      - test "$$(regctl image digest git.sarakbi-group.com/hamza/moosiq:main)" = "$$digest"

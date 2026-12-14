@@ -1,0 +1,12 @@
+.git
+.data
+.env
+web/node_modules
+web/dist
+internal/webui/dist
+moosiq
+moosiq-server
+skill
+*.db
+*.db-wal
+*.db-shm

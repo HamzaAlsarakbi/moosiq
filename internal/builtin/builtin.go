@@ -1,0 +1,96 @@
+package builtin
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"sort"
+)
+
+//go:embed songs/*.json
+var songsFS embed.FS
+
+// Song represents a normalized moosiq score payload.
+type Song struct {
+	Slug       string      `json:"slug"`
+	Title      string      `json:"title"`
+	Artist     string      `json:"artist"`
+	Folder     string      `json:"folder"`
+	Instrument string      `json:"instrument"`
+	Source     string      `json:"source"`
+	KeySig     string      `json:"keySig"`
+	VFKey      string      `json:"vfKey,omitempty"`
+	BPM        float64     `json:"bpm"`
+	TempoMap   [][]float64 `json:"tempoMap,omitempty"`
+	Dynamics   []Dynamic   `json:"dynamics,omitempty"`
+	Bars       int         `json:"bars"`
+	Chords     []Chord     `json:"chords,omitempty"`
+	Pedals     []Pedal     `json:"pedals,omitempty"`
+	Notes      [][]any     `json:"notes"`
+}
+
+type Dynamic struct {
+	Beat  float64 `json:"beat"`
+	Mark  string  `json:"mark"`
+	Touch string  `json:"touch"`
+}
+
+type Chord struct {
+	Beat  float64 `json:"beat"`
+	Label string  `json:"label"`
+}
+
+type Pedal struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+// Entry pairs a parsed starter song with its raw JSON bytes.
+type Entry struct {
+	Song Song
+	Raw  []byte
+}
+
+// Load returns all embedded starter songs in deterministic order (Moonlight first).
+func Load() ([]Entry, error) {
+	files, err := songsFS.ReadDir("songs")
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, f := range files {
+		if f.IsDir() {
+			continue
+		}
+		raw, err := songsFS.ReadFile("songs/" + f.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read builtin %s: %w", f.Name(), err)
+		}
+		var s Song
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, fmt.Errorf("parse builtin %s: %w", f.Name(), err)
+		}
+		out = append(out, Entry{Song: s, Raw: raw})
+	}
+	order := map[string]int{
+		"moonlight-sonata-1": 0,
+		"cornfield-chase":    1,
+		"clair-de-lune":      2,
+		"nuvole-bianche":     3,
+	}
+	sort.Slice(out, func(i, j int) bool {
+		oi, okI := order[out[i].Song.Slug]
+		if !okI {
+			oi = 99
+		}
+		oj, okJ := order[out[j].Song.Slug]
+		if !okJ {
+			oj = 99
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		return out[i].Song.Slug < out[j].Song.Slug
+	})
+	return out, nil
+}
