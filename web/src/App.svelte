@@ -224,7 +224,8 @@
       {@const viewParam = route.params.get("view")}
       <StudioView
         slug={route.path.slice(5)}
-        initialView={viewParam === "sheet" || viewParam === "split" ? viewParam : "tiles"}
+        initialView={viewParam === "tiles" || viewParam === "sheet" || viewParam === "split" ? viewParam : undefined}
+        demo={demoMode}
         onToast={showToast}
       />
     {:else if route.path === "history"}

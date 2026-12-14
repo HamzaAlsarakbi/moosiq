@@ -5,11 +5,14 @@
     detectPitchYIN,
     ensureAudioCtx,
     INSTRUMENTS,
+    isInstrumentReady,
     loadInstrument,
     playMetronomeClick,
     playNoteSound,
     releaseDamperPedalAudio,
     stopAllAudio,
+    unlockAudio,
+    type AudioProgress,
     type AudioStatus
   } from "../lib/audio";
   import { renderSheet, type VFMeasureBox, type VFNoteRef } from "../lib/sheet";
@@ -17,13 +20,72 @@
 
   let {
     slug,
-    initialView = "tiles",
+    initialView,
+    demo = false,
     onToast
   }: {
     slug: string;
     initialView?: "tiles" | "sheet" | "split";
+    demo?: boolean;
     onToast: (m: string) => void;
   } = $props();
+
+  const PREFS_KEY = "moosiq:song-prefs:v1";
+  interface SongPrefs {
+    mode?: "train" | "listen";
+    view?: "tiles" | "sheet" | "split";
+    hand?: "both" | "R" | "L";
+    instId?: string;
+    speedPct?: number;
+    showPedal?: boolean;
+    rubato?: boolean;
+    showNames?: boolean;
+    showChords?: boolean;
+    metronome?: boolean;
+    loopOn?: boolean;
+    loopA?: number;
+    loopB?: number;
+  }
+
+  function readAllPrefs(): Record<string, SongPrefs> {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function readSongPrefs(songSlug: string): SongPrefs {
+    return readAllPrefs()[songSlug] || {};
+  }
+
+  function saveSongPrefs(songSlug: string) {
+    if (!songSlug) return;
+    try {
+      const all = readAllPrefs();
+      all[songSlug] = {
+        mode,
+        view,
+        hand,
+        instId,
+        speedPct,
+        showPedal,
+        rubato,
+        showNames,
+        showChords,
+        metronome,
+        loopOn,
+        loopA,
+        loopB
+      };
+      localStorage.setItem(PREFS_KEY, JSON.stringify(all));
+    } catch {
+      // ignore storage quota/private-mode errors
+    }
+  }
 
   const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const BLACK_SET = new Set([1, 3, 6, 8, 10]);
@@ -33,13 +95,12 @@
   let loadErr = $state("");
   let view = $state<"tiles" | "sheet" | "split">("tiles");
   let mode = $state<"train" | "listen">("train");
-
-  $effect(() => {
-    view = initialView;
-  });
   let hand = $state<"both" | "R" | "L">("both");
   let instId = $state("grand");
   let audioStatus = $state<AudioStatus>("idle");
+  let audioPct = $state(0);
+  let audioLoadMs = $state<number | null>(null);
+  let audioLoading = $derived(audioStatus === "loading" || audioStatus === "idle");
   let speedPct = $state(100);
   let showPedal = $state(true);
   let rubato = $state(true);
@@ -52,6 +113,32 @@
   let playing = $state(false);
   let micEnabled = $state(false);
   let midiDeviceName = $state("");
+  let prefsReady = false;
+
+  $effect(() => {
+    if (initialView) view = initialView;
+  });
+
+  // Persist per-song choices whenever the user changes a studio control
+  $effect(() => {
+    void mode;
+    void view;
+    void hand;
+    void instId;
+    void speedPct;
+    void showPedal;
+    void rubato;
+    void showNames;
+    void showChords;
+    void metronome;
+    void loopOn;
+    void loopA;
+    void loopB;
+    const targetSlug = slug;
+    if (prefsReady && targetSlug) {
+      saveSongPrefs(targetSlug);
+    }
+  });
 
   // Live HUD reactive display state
   let hudState = $state<"idle" | "listen" | "wait" | "flow">("idle");
@@ -216,7 +303,7 @@
       hudText = "Listen mode";
     } else if (waiting.length) {
       hudState = "wait";
-      hudText = "Waiting: " + waiting.map((n) => midiName(n.midi)).join(" + ");
+      hudText = "Waiting: " + waiting.map((n) => midiName(n.midi)).join(" + ") + " · Play keys or switch to Listen";
     } else {
       hudState = "flow";
       hudText = "Flowing continuously";
@@ -606,7 +693,10 @@
     micLevel = 0.92;
     micHeard = `${source === "midi" ? "MIDI" : source === "mic" ? "Mic" : "Key"}: ${midiName(midi)}`;
     const ped = userPedalDown || (mode === "listen" && autoPedalDown);
-    if (source !== "mic") playNoteSound(instId, midi, 0.72, vel, ped, 0, (st) => (audioStatus = st));
+    if (source !== "mic") {
+      void unlockAudio();
+      playNoteSound(instId, midi, 0.72, vel, ped, 0);
+    }
 
     if (mode === "train") {
       let matched = false;
@@ -654,14 +744,37 @@
     frame = requestAnimationFrame(tick);
   }
 
-  function setPlaying(next: boolean) {
-    playing = next;
+  function handleAudioProgress(targetId: string, p: AudioProgress) {
+    if (targetId !== instId) return;
+    audioStatus = p.status;
+    audioPct = p.pct;
+    if (p.loadMs !== undefined) audioLoadMs = p.loadMs;
+  }
+
+  async function preloadInstrument(targetId: string) {
+    audioLoadMs = null;
+    if (!isInstrumentReady(targetId)) {
+      audioStatus = "loading";
+      audioPct = 4;
+    }
+    const res = await loadInstrument(targetId, (p) => handleAudioProgress(targetId, p));
+    if (!res && targetId === instId) {
+      onToast("Could not load studio samples; check your connection");
+    }
+  }
+
+  async function setPlaying(next: boolean) {
     if (next) {
-      ensureAudioCtx();
-      void loadInstrument(instId, (st) => (audioStatus = st));
+      if (!isInstrumentReady(instId)) {
+        await preloadInstrument(instId);
+        if (!isInstrumentReady(instId)) return;
+      }
+      await unlockAudio();
+      playing = true;
       if (!sessionStartTs) sessionStartTs = Date.now();
       runLoop();
     } else {
+      playing = false;
       stopAllAudio(instId);
       if (frame) { cancelAnimationFrame(frame); frame = 0; }
     }
@@ -735,7 +848,7 @@
             if (beat >= n.start && n.start >= loopStart) {
               n.played = true;
               if (beat - n.start <= 0.4) {
-                playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), Math.round((n.vel || 80) * 0.68), shouldPedal, 0, (st) => (audioStatus = st));
+                playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), Math.round((n.vel || 80) * 0.68), shouldPedal, 0);
               }
             }
           }
@@ -758,7 +871,7 @@
                 else if (n.midi > 42) delay = 0.007;
                 vel = Math.max(24, Math.min(115, Math.round(vel + (Math.random() - 0.5) * 4)));
               }
-              playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), vel, autoPedalDown, delay, (st) => (audioStatus = st));
+              playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), vel, autoPedalDown, delay);
               spawnSpark(n.midi, n.hand === "R" ? "#3fb998" : "#e07b53");
             }
           }
@@ -948,7 +1061,7 @@
     if (!song) return;
     if (e.key === "Shift" && !e.repeat) { setUserPedal(true); return; }
     if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement).tagName)) return;
-    if (e.key === " ") { e.preventDefault(); setPlaying(!playing); return; }
+    if (e.key === " ") { e.preventDefault(); if (!audioLoading) void setPlaying(!playing); return; }
     if (e.key === "Enter") { e.preventDefault(); simulateHit(); return; }
     const m = QWERTY[e.key.toLowerCase()];
     if (m !== undefined && !e.repeat) { e.preventDefault(); triggerUserMidi(m, 96, "key"); }
@@ -963,10 +1076,28 @@
   $effect(() => {
     const targetSlug = slug;
     const seq = ++loadSeq;
+    let targetInst = "grand";
     untrack(() => {
+      prefsReady = false;
       stopAllAudio(instId);
-      setPlaying(false);
+      void setPlaying(false);
       loadErr = "";
+
+      const saved = readSongPrefs(targetSlug);
+      mode = saved.mode === "train" || saved.mode === "listen" ? saved.mode : demo ? "listen" : "train";
+      view = initialView ?? (saved.view === "tiles" || saved.view === "sheet" || saved.view === "split" ? saved.view : "tiles");
+      hand = saved.hand === "both" || saved.hand === "R" || saved.hand === "L" ? saved.hand : "both";
+      const validInst = saved.instId && INSTRUMENTS.some((i) => i.id === saved.instId) ? saved.instId : "grand";
+      instId = validInst;
+      targetInst = validInst;
+      speedPct = typeof saved.speedPct === "number" && saved.speedPct >= 50 && saved.speedPct <= 125 ? saved.speedPct : 100;
+      showPedal = typeof saved.showPedal === "boolean" ? saved.showPedal : true;
+      rubato = typeof saved.rubato === "boolean" ? saved.rubato : true;
+      showNames = typeof saved.showNames === "boolean" ? saved.showNames : true;
+      showChords = typeof saved.showChords === "boolean" ? saved.showChords : true;
+      metronome = typeof saved.metronome === "boolean" ? saved.metronome : false;
+      loopOn = typeof saved.loopOn === "boolean" ? saved.loopOn : false;
+      void preloadInstrument(targetInst);
     });
     fetchSong(targetSlug)
       .then((s) => {
@@ -980,12 +1111,17 @@
         }
         if (lo < 48 || hi > 84) setKeyboardRange(lo - 1, hi + 1);
         else setKeyboardRange(48, 84);
-        loopA = 1;
-        loopB = Math.min(4, s.bars);
+        const saved = readSongPrefs(targetSlug);
+        const defB = Math.min(4, s.bars);
+        const savedA = typeof saved.loopA === "number" ? Math.max(1, Math.min(s.bars, Math.round(saved.loopA))) : 1;
+        const savedB = typeof saved.loopB === "number" ? Math.max(savedA, Math.min(s.bars, Math.round(saved.loopB))) : defB;
+        loopA = savedA;
+        loopB = savedB;
         beat = -1.2;
         sheetPage = 0;
         hitsCount = 0;
         totalActiveCount = s.notes.filter(isNoteActive).length;
+        prefsReady = true;
         syncHud();
         requestAnimationFrame(() => {
           resizeCanvas();
@@ -1059,11 +1195,25 @@
     </div>
 
     <div class="studio-bar">
-      <button type="button" class="btn go sm" onclick={() => setPlaying(!playing)}>
-        {playing ? "Pause" : "Play"}
+      <button
+        type="button"
+        class="btn go sm play-btn"
+        class:is-loading={audioLoading}
+        disabled={audioLoading}
+        onclick={() => void setPlaying(!playing)}
+      >
+        {#if audioLoading}
+          <span class="play-fill" style={`width:${audioPct}%`}></span>
+          <span class="play-lbl">
+            <span class="spin-dot"></span>
+            Loading audio · {audioPct}%
+          </span>
+        {:else}
+          <span class="play-lbl">{playing ? "Pause" : "Play"}</span>
+        {/if}
       </button>
       <button type="button" class="btn sm" onclick={resetSong}>Reset</button>
-      <button type="button" class="btn sm" onclick={simulateHit}>Hit next (Enter)</button>
+      <button type="button" class="btn sm" disabled={audioLoading} onclick={simulateHit}>Hit next (Enter)</button>
       <button type="button" class="btn sm" class:active-mic={micEnabled} onclick={toggleMic}>
         {micEnabled ? "Mic On" : "Mic Off"}
       </button>
@@ -1073,10 +1223,14 @@
         <select
           bind:value={instId}
           onchange={() => {
-            void loadInstrument(instId, (st) => (audioStatus = st)).then(() => {
-              playNoteSound(instId, 60, 0.75, 84, false);
-              setTimeout(() => playNoteSound(instId, 64, 0.75, 86, false), 90);
-              setTimeout(() => playNoteSound(instId, 67, 0.85, 90, false), 180);
+            const picked = instId;
+            if (playing) void setPlaying(false);
+            void preloadInstrument(picked).then(async () => {
+              if (picked !== instId || !isInstrumentReady(picked)) return;
+              await unlockAudio();
+              playNoteSound(picked, 60, 0.75, 84, false);
+              setTimeout(() => playNoteSound(picked, 64, 0.75, 86, false), 90);
+              setTimeout(() => playNoteSound(picked, 67, 0.85, 90, false), 180);
             });
           }}
         >
@@ -1203,9 +1357,18 @@
           {hudDynTouch}
         </span>
       {/if}
-      <span style="display:inline-flex;align-items:center;gap:6px;color:var(--haze)">
-        <span class="dot" class:loading={audioStatus === "loading"} class:flow={audioStatus === "ready"} class:wait={audioStatus === "fallback"}></span>
-        {INSTRUMENTS.find((i) => i.id === instId)?.name}{audioStatus === "loading" ? " · loading…" : audioStatus === "ready" ? " · Studio" : ""}
+      <span class="audio-pill" class:loading={audioLoading} class:ready={audioStatus === "ready" || audioStatus === "hd"}>
+        <span class="dot" class:loading={audioLoading} class:flow={audioStatus === "ready" || audioStatus === "hd"} class:wait={audioStatus === "error"}></span>
+        {INSTRUMENTS.find((i) => i.id === instId)?.name}
+        {#if audioLoading}
+          · Loading {audioPct}%
+        {:else if audioStatus === "hd"}
+          · Studio HD
+        {:else if audioStatus === "ready"}
+          · Ready{audioLoadMs !== null ? ` (${(audioLoadMs / 1000).toFixed(1)}s)` : ""}
+        {:else if audioStatus === "error"}
+          · Load failed
+        {/if}
       </span>
       <div class="mic-hud">
         <span>{midiDeviceName ? `MIDI: ${midiDeviceName}` : micEnabled ? `Mic live · ${micHeard}` : micHeard}</span>
