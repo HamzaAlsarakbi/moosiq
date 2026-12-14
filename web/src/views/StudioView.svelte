@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { fetchSong, logPractice } from "../lib/api";
   import {
     detectPitchYIN,
@@ -958,14 +958,19 @@
     if (e.key === "Shift") setUserPedal(false);
   }
 
-  // Load song when slug changes
+  // Load song only when slug changes (untrack prevents controls/play state from re-fetching the song)
+  let loadSeq = 0;
   $effect(() => {
     const targetSlug = slug;
-    stopAllAudio(instId);
-    setPlaying(false);
-    loadErr = "";
+    const seq = ++loadSeq;
+    untrack(() => {
+      stopAllAudio(instId);
+      setPlaying(false);
+      loadErr = "";
+    });
     fetchSong(targetSlug)
       .then((s) => {
+        if (seq !== loadSeq) return;
         song = s;
         let lo = 48;
         let hi = 84;
@@ -987,13 +992,22 @@
           if (view !== "tiles") redrawSheet();
         });
       })
-      .catch((e) => { loadErr = e?.message || "Could not load song"; });
+      .catch((e) => {
+        if (seq !== loadSeq) return;
+        loadErr = e?.message || "Could not load song";
+      });
+  });
+
+  // Observe canvas resize once the canvas mounts after song loads
+  $effect(() => {
+    const el = canvasEl;
+    if (!el) return;
+    const ro = new ResizeObserver(() => resizeCanvas());
+    ro.observe(el);
+    return () => ro.disconnect();
   });
 
   onMount(() => {
-    const ro = new ResizeObserver(() => resizeCanvas());
-    if (canvasEl) ro.observe(canvasEl);
-
     if ("requestMIDIAccess" in navigator) {
       (navigator as unknown as { requestMIDIAccess: () => Promise<any> })
         .requestMIDIAccess()
@@ -1009,10 +1023,6 @@
         })
         .catch(() => {});
     }
-
-    return () => {
-      ro.disconnect();
-    };
   });
 
   onDestroy(() => {
