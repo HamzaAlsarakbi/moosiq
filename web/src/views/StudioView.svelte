@@ -2,7 +2,6 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { fetchSong, logPractice } from "../lib/api";
   import {
-    detectPitchYIN,
     ensureAudioCtx,
     INSTRUMENTS,
     isInstrumentReady,
@@ -15,6 +14,7 @@
     type AudioProgress,
     type AudioStatus
   } from "../lib/audio";
+  import { detectPianoNotesPolyphonic, PolyphonicMicTracker } from "../lib/pitch";
   import { renderSheet, type VFMeasureBox, type VFNoteRef } from "../lib/sheet";
   import type { NoteEvent, SongPayload } from "../lib/types";
 
@@ -188,9 +188,9 @@
   let vfNoteEls: VFNoteRef[] = [];
   let micStream: MediaStream | null = null;
   let micAnalyser: AnalyserNode | null = null;
-  let micBuf: Float32Array<ArrayBuffer> | null = null;
-  let lastMicMidi = -1;
-  let lastMicAt = 0;
+  let micTimeBuf: Float32Array<ArrayBuffer> | null = null;
+  let micFreqBuf: Float32Array<ArrayBuffer> | null = null;
+  const micTracker = new PolyphonicMicTracker({ minMidi: 48, maxMidi: 84, confirmFrames: 2, retriggerMs: 150, releaseFrames: 3 });
 
   function setKeyboardRange(loIn: number, hiIn: number) {
     let lo = Math.max(21, loIn);
@@ -210,6 +210,7 @@
     for (let m = minMidi; m <= maxMidi; m++) {
       if (BLACK_SET.has(m % 12)) keyMap[m] = { midi: m, black: true, whiteIndex: keyMap[m - 1].whiteIndex };
     }
+    micTracker.setRange(minMidi, maxMidi);
   }
   setKeyboardRange(48, 84);
 
@@ -788,17 +789,37 @@
     const dt = Math.min((now - lastTs) / 1000, 0.05);
     lastTs = now;
 
-    if (micEnabled && micAnalyser && micBuf) {
-      micAnalyser.getFloatTimeDomainData(micBuf);
-      const { freq, rms } = detectPitchYIN(micBuf, ensureAudioCtx().sampleRate);
+    if (micEnabled && micAnalyser && micTimeBuf && micFreqBuf) {
+      micAnalyser.getFloatTimeDomainData(micTimeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < micTimeBuf.length; i++) sumSq += micTimeBuf[i] * micTimeBuf[i];
+      const rms = Math.sqrt(sumSq / micTimeBuf.length);
       micLevel = Math.min(1, rms * 11);
-      if (freq > 65 && freq < 1300) {
-        const m = Math.round(69 + 12 * Math.log2(freq / 440));
-        if (m >= minMidi && m <= maxMidi && (m !== lastMicMidi || now - lastMicAt > 360)) {
-          lastMicMidi = m;
-          lastMicAt = now;
-          triggerUserMidi(m, Math.min(115, Math.max(35, Math.round(rms * 420))), "mic");
+
+      micAnalyser.getFloatFrequencyData(micFreqBuf);
+      const expectedSet =
+        mode === "train" && waiting.length > 0 ? new Set(waiting.map((n) => n.midi)) : undefined;
+      const detected = detectPianoNotesPolyphonic(
+        micFreqBuf,
+        rms,
+        ensureAudioCtx().sampleRate,
+        micAnalyser.fftSize,
+        minMidi,
+        maxMidi,
+        6,
+        expectedSet
+      );
+      const { onsets, held } = micTracker.update(detected, now);
+      for (const n of onsets) {
+        triggerUserMidi(n.midi, n.velocity, "mic");
+      }
+      if (held.length > 0) {
+        for (const m of held) {
+          pressed[m] = Math.max(pressed[m] || 0, now + 95);
         }
+        micHeard = held.map((m) => midiName(m)).join(" + ");
+      } else if (rms < 0.008) {
+        micHeard = "listening";
       }
     } else if (micLevel > 0) {
       micLevel = Math.max(0, micLevel - dt * 2.4);
@@ -994,22 +1015,31 @@
       micStream?.getTracks().forEach((t) => t.stop());
       micStream = null;
       micAnalyser = null;
+      micTimeBuf = null;
+      micFreqBuf = null;
+      micTracker.reset();
       micEnabled = false;
+      micHeard = "idle";
       onToast("Microphone stopped");
       return;
     }
     try {
       const c = ensureAudioCtx();
+      await unlockAudio();
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       });
       const src = c.createMediaStreamSource(micStream);
       micAnalyser = c.createAnalyser();
-      micAnalyser.fftSize = 4096;
-      micBuf = new Float32Array(new ArrayBuffer(micAnalyser.fftSize * 4));
+      micAnalyser.fftSize = 8192;
+      micAnalyser.smoothingTimeConstant = 0.0;
+      micTimeBuf = new Float32Array(new ArrayBuffer(2048 * 4));
+      micFreqBuf = new Float32Array(new ArrayBuffer(micAnalyser.frequencyBinCount * 4));
+      micTracker.reset();
       src.connect(micAnalyser);
       micEnabled = true;
-      onToast("Listening on microphone");
+      micHeard = "listening";
+      onToast("Polyphonic mic active (chords + single keys)");
       runLoop();
     } catch {
       onToast("Mic permission blocked or unavailable");

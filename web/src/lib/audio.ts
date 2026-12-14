@@ -325,38 +325,3 @@ export function playMetronomeClick(accent: boolean) {
   o.start(now);
   o.stop(now + 0.055);
 }
-
-// Real-time YIN pitch + loudness (RMS) detector for acoustic and digital pianos over mic
-export function detectPitchYIN(buf: Float32Array, sampleRate: number): { freq: number; rms: number } {
-  let rms = 0;
-  for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
-  rms = Math.sqrt(rms / buf.length);
-  if (rms < 0.015) return { freq: -1, rms };
-
-  const half = Math.floor(buf.length / 2);
-  const minLag = Math.floor(sampleRate / 1200);
-  const maxLag = Math.min(half - 1, Math.floor(sampleRate / 70));
-  const diff = new Float32Array(maxLag + 1);
-  for (let tau = minLag; tau <= maxLag; tau++) {
-    let sum = 0;
-    for (let i = 0; i < half; i++) {
-      const d = buf[i] - buf[i + tau];
-      sum += d * d;
-    }
-    diff[tau] = sum;
-  }
-  const cmnd = new Float32Array(maxLag + 1);
-  cmnd[0] = 1;
-  let running = 0;
-  let bestTau = -1;
-  for (let tau = 1; tau <= maxLag; tau++) {
-    running += diff[tau];
-    cmnd[tau] = running ? (diff[tau] * tau) / running : 1;
-    if (tau >= minLag && cmnd[tau] < 0.14) {
-      while (tau + 1 <= maxLag && cmnd[tau + 1] < cmnd[tau]) tau++;
-      bestTau = tau;
-      break;
-    }
-  }
-  return { freq: bestTau < 0 ? -1 : sampleRate / bestTau, rms };
-}

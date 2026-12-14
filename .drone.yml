@@ -30,6 +30,7 @@ steps:
       - cd web
       - npm ci --ignore-scripts
       - npm run check
+      - npm test
       - npm run build
 
   - name: go-checks
