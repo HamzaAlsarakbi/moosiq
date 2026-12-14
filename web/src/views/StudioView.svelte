@@ -190,7 +190,7 @@
   let micAnalyser: AnalyserNode | null = null;
   let micTimeBuf: Float32Array<ArrayBuffer> | null = null;
   let micFreqBuf: Float32Array<ArrayBuffer> | null = null;
-  const micTracker = new PolyphonicMicTracker({ minMidi: 48, maxMidi: 84, confirmFrames: 2, retriggerMs: 150, releaseFrames: 3 });
+  const micTracker = new PolyphonicMicTracker({ minMidi: 48, maxMidi: 84, confirmFrames: 3, retriggerMs: 150, releaseFrames: 3, maxDriftCents: 9 });
 
   function setKeyboardRange(loIn: number, hiIn: number) {
     let lo = Math.max(21, loIn);
@@ -690,7 +690,7 @@
 
   function triggerUserMidi(midi: number, vel = 96, source: "key" | "mic" | "midi" = "key") {
     if (!song || midi < minMidi || midi > maxMidi) return;
-    pressed[midi] = performance.now() + 280;
+    pressed[midi] = performance.now() + (source === "midi" ? 4000 : 280);
     micLevel = 0.92;
     micHeard = `${source === "midi" ? "MIDI" : source === "mic" ? "Mic" : "Key"}: ${midiName(midi)}`;
     const ped = userPedalDown || (mode === "listen" && autoPedalDown);
@@ -791,9 +791,12 @@
 
     if (micEnabled && micAnalyser && micTimeBuf && micFreqBuf) {
       micAnalyser.getFloatTimeDomainData(micTimeBuf);
+      // Compute RMS over the MOST RECENT 2048 samples (tail of the 8192-sample buffer, zero 128ms lag!)
+      const rmsLen = Math.min(2048, micTimeBuf.length);
+      const rmsStart = micTimeBuf.length - rmsLen;
       let sumSq = 0;
-      for (let i = 0; i < micTimeBuf.length; i++) sumSq += micTimeBuf[i] * micTimeBuf[i];
-      const rms = Math.sqrt(sumSq / micTimeBuf.length);
+      for (let i = rmsStart; i < micTimeBuf.length; i++) sumSq += micTimeBuf[i] * micTimeBuf[i];
+      const rms = Math.sqrt(sumSq / rmsLen);
       micLevel = Math.min(1, rms * 11);
 
       micAnalyser.getFloatFrequencyData(micFreqBuf);
@@ -1033,7 +1036,7 @@
       micAnalyser = c.createAnalyser();
       micAnalyser.fftSize = 8192;
       micAnalyser.smoothingTimeConstant = 0.0;
-      micTimeBuf = new Float32Array(new ArrayBuffer(2048 * 4));
+      micTimeBuf = new Float32Array(new ArrayBuffer(micAnalyser.fftSize * 4));
       micFreqBuf = new Float32Array(new ArrayBuffer(micAnalyser.frequencyBinCount * 4));
       micTracker.reset();
       src.connect(micAnalyser);
@@ -1178,14 +1181,35 @@
       (navigator as unknown as { requestMIDIAccess: () => Promise<any> })
         .requestMIDIAccess()
         .then((access) => {
-          for (const input of access.inputs.values()) {
-            midiDeviceName = input.name || "USB MIDI";
-            input.onmidimessage = (msg: { data: Uint8Array }) => {
-              const [status, d1, d2] = msg.data;
-              if ((status & 0xf0) === 0x90 && d2 > 0) triggerUserMidi(d1, d2, "midi");
-              if ((status & 0xf0) === 0xb0 && d1 === 64) setUserPedal(d2 >= 64);
-            };
-          }
+          const bindMIDI = (announce: boolean) => {
+            let connectedName = "";
+            for (const input of access.inputs.values()) {
+              if (input.state === "disconnected") continue;
+              if (!connectedName) connectedName = input.name || "USB MIDI";
+              input.onmidimessage = (msg: { data: Uint8Array }) => {
+                const [status, d1, d2] = msg.data;
+                const cmd = status & 0xf0;
+                if (cmd === 0x90 && d2 > 0) {
+                  triggerUserMidi(d1, d2, "midi");
+                } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
+                  if (pressed[d1]) {
+                    pressed[d1] = 0;
+                    drawCanvas();
+                  }
+                } else if (cmd === 0xb0 && d1 === 64) {
+                  setUserPedal(d2 >= 64);
+                }
+              };
+            }
+            if (announce && connectedName && connectedName !== midiDeviceName) {
+              onToast(`MIDI connected · ${connectedName}`);
+            } else if (announce && !connectedName && midiDeviceName) {
+              onToast("MIDI device disconnected");
+            }
+            midiDeviceName = connectedName;
+          };
+          bindMIDI(false);
+          access.onstatechange = () => bindMIDI(true);
         })
         .catch(() => {});
     }

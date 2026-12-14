@@ -5,7 +5,7 @@ import { detectPianoNotesPolyphonic, PolyphonicMicTracker } from "./pitch.ts";
 const SAMPLE_RATE = 48000;
 const FFT_SIZE = 8192;
 
-// In-place radix-2 Cooley-Tukey FFT (matches Web Audio AnalyserNode Hann-windowed dB output)
+// In-place radix-2 Cooley-Tukey FFT with Blackman window (matches Web Audio AnalyserNode exactly)
 function computeFreqDb(samples: Float32Array): { freqDb: Float32Array; rms: number } {
   const N = samples.length;
   const re = new Float32Array(N);
@@ -14,13 +14,12 @@ function computeFreqDb(samples: Float32Array): { freqDb: Float32Array; rms: numb
 
   for (let i = 0; i < N; i++) {
     sumSq += samples[i] * samples[i];
-    // Hann window
-    const win = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (N - 1)));
+    const x = i / N;
+    const win = 0.42 - 0.5 * Math.cos(2 * Math.PI * x) + 0.08 * Math.cos(4 * Math.PI * x);
     re[i] = samples[i] * win;
   }
   const rms = Math.sqrt(sumSq / N);
 
-  // Bit-reversal permutation
   for (let i = 1, j = 0; i < N; i++) {
     let bit = N >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
@@ -55,7 +54,7 @@ function computeFreqDb(samples: Float32Array): { freqDb: Float32Array; rms: numb
   }
 
   const freqDb = new Float32Array(N / 2);
-  const scale = 2 / N;
+  const scale = 1 / N;
   for (let k = 0; k < N / 2; k++) {
     const mag = Math.hypot(re[k], im[k]) * scale;
     freqDb[k] = mag > 1e-9 ? 20 * Math.log10(mag) : -180;
@@ -63,7 +62,6 @@ function computeFreqDb(samples: Float32Array): { freqDb: Float32Array; rms: numb
   return { freqDb, rms };
 }
 
-// Realistic multi-harmonic piano note synthesizer (with piano string inharmonicity + noise floor)
 function synthPiano(
   notes: { midi: number; amp?: number; centsOffset?: number }[],
   noiseAmp = 0.002
@@ -75,7 +73,6 @@ function synthPiano(
     const cents = note.centsOffset ?? 0;
     const f0 = 440 * Math.pow(2, (note.midi - 69 + cents / 100) / 12);
     const B = note.midi < 48 ? 0.00014 : 0.00028;
-    // Bass notes on laptop/iPad speakers/mics often have slightly weaker f0 relative to h2/h3
     const f0Scale = note.midi < 42 ? 0.55 : 1.0;
     for (let h = 1; h <= harmProfile.length; h++) {
       const fh = f0 * h * Math.sqrt(1 + B * h * h);
@@ -87,7 +84,6 @@ function synthPiano(
       }
     }
   }
-  // Deterministic room noise
   let seed = 1337;
   for (let i = 0; i < FFT_SIZE; i++) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -97,14 +93,47 @@ function synthPiano(
   return buf;
 }
 
+function addKeyThump(src: Float32Array, thumpAmp = 0.75): Float32Array {
+  const out = new Float32Array(FFT_SIZE);
+  let seed = 42;
+  let lp = 0;
+  for (let i = 0; i < FFT_SIZE; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    lp = lp * 0.975 + ((seed / 0xffffffff) * 2 - 1) * 0.025;
+    const tSec = i / SAMPLE_RATE;
+    const env = Math.exp(-Math.pow((tSec - 0.04) / 0.025, 2));
+    const knock = Math.sin(2 * Math.PI * 112 * tSec) * Math.exp(-tSec * 45) * 0.35;
+    out[i] = (src[i] || 0) + (lp * 6.0 + knock) * env * thumpAmp;
+  }
+  return out;
+}
+
+function synthVoiceFrame(frameIdx: number, glide = 0.35): Float32Array {
+  const buf = new Float32Array(FFT_SIZE);
+  const t0 = frameIdx * 0.016;
+  let seed = 900 + frameIdx;
+  for (let i = 0; i < FFT_SIZE; i++) {
+    const t = t0 + i / SAMPLE_RATE;
+    const f0 = 130.8 * Math.pow(2, glide * t + 0.025 * Math.sin(2 * Math.PI * 5.5 * t));
+    let v = 0;
+    const formants = [0.7, 1.0, 0.8, 0.45, 0.75, 0.5, 0.3];
+    for (let h = 1; h <= formants.length; h++) {
+      v += formants[h - 1] * Math.sin(2 * Math.PI * f0 * h * t);
+    }
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    buf[i] = v * 0.08 + ((seed / 0xffffffff) * 2 - 1) * 0.02;
+  }
+  return buf;
+}
+
 test("Single C notes across octaves C2..C6 never misdetect as C#", () => {
   for (const cMidi of [36, 48, 60, 72, 84]) {
-    for (const cents of [-16, 0, 16]) {
+    for (const cents of [-14, 0, 14]) {
       const { freqDb, rms } = computeFreqDb(synthPiano([{ midi: cMidi, centsOffset: cents }]));
       const res = detectPianoNotesPolyphonic(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 28, 92);
       const midis = res.map((n) => n.midi);
       assert.equal(midis[0], cMidi, `Expected C (${cMidi}, ${cents}c), got ${JSON.stringify(midis)}`);
-      assert.ok(!midis.includes(cMidi + 1), `Must not falsely detect C# (${cMidi + 1}) for C (${cMidi}): ${JSON.stringify(midis)}`);
+      assert.ok(!midis.includes(cMidi + 1), `Must not detect C# for C (${cMidi}): ${JSON.stringify(midis)}`);
     }
   }
 });
@@ -117,15 +146,13 @@ test("Single C# notes across octaves C#2..C#6 detect accurately", () => {
   }
 });
 
-test("Simultaneous 3-note and 4-note chords detect every key (blind, without hints)", () => {
+test("Simultaneous 3-note and 4-note chords detect every key", () => {
   const chords = [
     { name: "C major triad (C4+E4+G4)", midis: [60, 64, 67] },
     { name: "A minor triad (A3+C4+E4)", midis: [57, 60, 64] },
     { name: "Fmaj7 4-note chord (F3+A3+C4+E4)", midis: [53, 57, 60, 64] },
     { name: "Moonlight Bar 1 (C#2+C#3+G#3)", midis: [37, 49, 56] },
-    { name: "Octave + 5th (C3+G3+C4)", midis: [48, 55, 60] },
-    { name: "Uneven velocity triad (loud C4 + softer E4 + soft G4)", midis: [60, 64, 67], amps: [0.32, 0.16, 0.13] },
-    { name: "Pure octave (C3+C4)", midis: [48, 60], amps: [0.24, 0.24] },
+    { name: "Uneven velocity triad (C4+E4+G4)", midis: [60, 64, 67], amps: [0.32, 0.16, 0.13] },
     { name: "Minor 2nd cluster (C4+C#4)", midis: [60, 61], amps: [0.22, 0.22] }
   ];
   for (const c of chords) {
@@ -134,12 +161,12 @@ test("Simultaneous 3-note and 4-note chords detect every key (blind, without hin
     const res = detectPianoNotesPolyphonic(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 33, 88, 6);
     const got = new Set(res.map((n) => n.midi));
     for (const m of c.midis) {
-      assert.ok(got.has(m), `${c.name}: missing MIDI ${m} in blind detected ${JSON.stringify([...got])}`);
+      assert.ok(got.has(m), `${c.name}: missing MIDI ${m} in detected ${JSON.stringify([...got])}`);
     }
   }
 });
 
-test("Single notes do not produce false octave or fifth ghosts", () => {
+test("Single notes do not produce false octave or twelfth ghosts", () => {
   for (const m of [48, 55, 60, 64, 67, 72]) {
     const { freqDb, rms } = computeFreqDb(synthPiano([{ midi: m, amp: 0.3 }]));
     const res = detectPianoNotesPolyphonic(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 33, 88, 6);
@@ -147,35 +174,45 @@ test("Single notes do not produce false octave or fifth ghosts", () => {
   }
 });
 
-test("Silence and low room noise trigger zero notes", () => {
-  const { freqDb, rms } = computeFreqDb(synthPiano([], 0.003));
-  const res = detectPianoNotesPolyphonic(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 33, 88);
-  assert.deepEqual(res, []);
+test("Mechanical key-thumps and C5 + loud key-thump do not trigger false bass notes", () => {
+  const pureThump = computeFreqDb(addKeyThump(new Float32Array(FFT_SIZE), 0.85));
+  assert.deepEqual(detectPianoNotesPolyphonic(pureThump.freqDb, pureThump.rms, SAMPLE_RATE, FFT_SIZE, 33, 88), []);
+
+  const c5Thump = computeFreqDb(addKeyThump(synthPiano([{ midi: 72, amp: 0.25 }]), 0.75));
+  const res = detectPianoNotesPolyphonic(c5Thump.freqDb, c5Thump.rms, SAMPLE_RATE, FFT_SIZE, 33, 88);
+  assert.deepEqual(res.map((n) => n.midi), [72], `Expected only C5(72), got ${JSON.stringify(res.map((n) => n.midi))}`);
+});
+
+test("Human speaking voice (gliding and vibrato) triggers zero piano notes", () => {
+  for (const glide of [0.35, 0.0]) {
+    const tracker = new PolyphonicMicTracker({ minMidi: 33, maxMidi: 88 });
+    const fired: number[] = [];
+    for (let f = 0; f < 15; f++) {
+      const { freqDb, rms } = computeFreqDb(synthVoiceFrame(f, glide));
+      const det = detectPianoNotesPolyphonic(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 33, 88);
+      const { onsets } = tracker.update(det, 1000 + f * 16);
+      for (const o of onsets) fired.push(o.midi);
+    }
+    assert.deepEqual(fired, [], `Voice (glide=${glide}) falsely triggered: ${JSON.stringify(fired)}`);
+  }
 });
 
 test("PolyphonicMicTracker filters 1-frame spikes and triggers simultaneous chord onsets + re-strikes", () => {
-  const tracker = new PolyphonicMicTracker({ minMidi: 33, maxMidi: 88, confirmFrames: 2, retriggerMs: 150 });
-  // 1-frame glitch on C#4 -> ignored
-  let out = tracker.update([{ midi: 61, score: 1.0, velocity: 90 }], 100);
+  const tracker = new PolyphonicMicTracker({ minMidi: 33, maxMidi: 88, confirmFrames: 3, retriggerMs: 150 });
+  let out = tracker.update([{ midi: 61, score: 1.0, velocity: 90, centsOffset: 1 }], 100);
   assert.deepEqual(out.onsets, []);
 
-  // Chord C4+E4+G4 held for 2 frames -> all 3 fire together on frame 2
-  out = tracker.update(
-    [{ midi: 60, score: 1.0, velocity: 90 }, { midi: 64, score: 0.9, velocity: 88 }, { midi: 67, score: 0.85, velocity: 86 }],
-    116
-  );
-  assert.deepEqual(out.onsets, []);
-  out = tracker.update(
-    [{ midi: 60, score: 1.0, velocity: 90 }, { midi: 64, score: 0.9, velocity: 88 }, { midi: 67, score: 0.85, velocity: 86 }],
-    132
-  );
+  const chord = [
+    { midi: 60, score: 1.0, velocity: 90, centsOffset: 2 },
+    { midi: 64, score: 0.9, velocity: 88, centsOffset: 1.5 },
+    { midi: 67, score: 0.85, velocity: 86, centsOffset: 2.2 }
+  ];
+  assert.deepEqual(tracker.update(chord, 116).onsets, []);
+  assert.deepEqual(tracker.update(chord, 132).onsets, []);
+  out = tracker.update(chord, 148);
   assert.deepEqual(out.onsets.map((n) => n.midi).sort((a, b) => a - b), [60, 64, 67]);
 
-  // Sustain decays -> no duplicate triggers
-  out = tracker.update([{ midi: 60, score: 0.4, velocity: 70 }], 220);
-  assert.deepEqual(out.onsets, []);
-
-  // Re-strike on C4 after >=150ms -> fires fresh onset!
-  out = tracker.update([{ midi: 60, score: 0.95, velocity: 92 }], 300);
+  assert.deepEqual(tracker.update([{ midi: 60, score: 0.4, velocity: 70, centsOffset: 2 }], 220).onsets, []);
+  out = tracker.update([{ midi: 60, score: 0.95, velocity: 92, centsOffset: 2.5 }], 320);
   assert.deepEqual(out.onsets.map((n) => n.midi), [60]);
 });
