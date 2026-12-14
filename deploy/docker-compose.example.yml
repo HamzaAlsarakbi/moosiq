@@ -99,6 +99,15 @@ services:
     image: containrrr/watchtower:1.7.1@sha256:6dd50763bbd632a83cb154d5451700530d1e44200b268a4e9488fefdfcf2b038
     container_name: moosiq_watchtower
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     environment:
       - DOCKER_API_VERSION=1.44
       - WATCHTOWER_CLEANUP=true
@@ -108,7 +117,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
-      - moosiq-egress
+      - moosiq-updates
     logging:
       driver: json-file
       options:
@@ -117,9 +126,12 @@ services:
 
 volumes:
   moosiq-state:
+    name: moosiq-state
   moosiq-demo-state:
+    name: moosiq-demo-state
 
 networks:
   moosiq-internal:
     internal: true
   moosiq-egress:
+  moosiq-updates:
