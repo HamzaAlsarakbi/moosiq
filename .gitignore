@@ -2,6 +2,8 @@
 .env
 web/node_modules/
 web/dist/
+demo-worker/node_modules/
+demo-worker/.wrangler/
 internal/webui/dist/*
 !internal/webui/dist/.gitkeep
 /moosiq

@@ -21,7 +21,7 @@ steps:
   - name: scan-secrets
     image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
     commands:
-      - trivy fs --scanners secret --exit-code 1 --no-progress --skip-dirs .git --skip-dirs web/node_modules .
+      - trivy fs --scanners secret --exit-code 1 --no-progress --skip-dirs .git --skip-dirs web/node_modules --skip-dirs demo-worker/node_modules .
 
   - name: web-checks
     image: node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
@@ -110,3 +110,14 @@ steps:
       - printf '%s' "$$REGISTRY_PASSWORD" | regctl registry login git.sarakbi-group.com --user hamza --pass-stdin
       - regctl image copy "git.sarakbi-group.com/hamza/moosiq@$$digest" git.sarakbi-group.com/hamza/moosiq:main
       - test "$$(regctl image digest git.sarakbi-group.com/hamza/moosiq:main)" = "$$digest"
+
+  - name: deploy-demo-worker
+    image: node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    depends_on: [promote-main]
+    environment:
+      CLOUDFLARE_API_TOKEN:
+        from_secret: cloudflare_api_token
+      WRANGLER_HIDE_BANNER: "true"
+    commands:
+      - cd web && npm ci --ignore-scripts && npm run build
+      - cd ../demo-worker && npm ci --ignore-scripts && npx wrangler deploy
