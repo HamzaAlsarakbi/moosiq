@@ -270,7 +270,8 @@ func (s *Server) handleInviteBegin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Temporary synthetic user ID for WebAuthn creation challenge (actual ID written on finish; discoverable login matches credID).
-	tmp := waUser{user: store.User{ID: time.Now().UnixNano(), Username: uname}}
+	tmpID := time.Now().UnixNano()
+	tmp := waUser{user: store.User{ID: tmpID, Username: uname}}
 	rk := protocol.ResidentKeyRequirementRequired
 	opts, sess, err := s.wa.BeginRegistration(tmp,
 		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
@@ -283,7 +284,7 @@ func (s *Server) handleInviteBegin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "webauthn_error", "Could not start passkey registration")
 		return
 	}
-	cid, err := s.challenges.Put(pendingChallenge{session: sess, username: uname, invite: code})
+	cid, err := s.challenges.Put(pendingChallenge{session: sess, username: uname, invite: code, userID: tmpID})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", "Could not store challenge")
 		return
@@ -309,7 +310,7 @@ func (s *Server) handleInviteFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "expired_challenge", "Registration expired; try again")
 		return
 	}
-	tmp := waUser{user: store.User{Username: pend.username}}
+	tmp := waUser{user: store.User{ID: pend.userID, Username: pend.username}}
 	cred, err := s.wa.FinishRegistration(tmp, *pend.session, r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "webauthn_failed", fmt.Sprintf("Passkey creation failed: %v", err))
