@@ -84,7 +84,7 @@ steps:
       artifact_file: .git/ci-image-artifact.json
       username: hamza
       password:
-        from_secret: moosiq_package_token
+        from_secret: gitea_package_token
 
   - name: scan-image
     image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
@@ -92,7 +92,7 @@ steps:
     environment:
       TRIVY_USERNAME: hamza
       TRIVY_PASSWORD:
-        from_secret: moosiq_package_token
+        from_secret: gitea_package_token
     commands:
       - digest=$$(tr '{},' '\n\n\n' < .git/ci-image-artifact.json | grep -o 'sha256:[0-9a-f]\{64\}' | sort -u)
       - test "$$(echo "$$digest" | wc -l)" = 1 && test -n "$$digest"
@@ -103,7 +103,7 @@ steps:
     depends_on: [scan-image]
     environment:
       REGISTRY_PASSWORD:
-        from_secret: moosiq_package_token
+        from_secret: gitea_package_token
     commands:
       - digest=$$(tr '{},' '\n\n\n' < .git/ci-image-artifact.json | grep -o 'sha256:[0-9a-f]\{64\}' | sort -u)
       - test "$$(echo "$$digest" | wc -l)" = 1 && test -n "$$digest"
