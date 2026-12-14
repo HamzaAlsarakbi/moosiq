@@ -41,11 +41,18 @@ MOOSIQ_PUBLIC_URL=http://localhost:8080 MOOSIQ_DATA_DIR=./.data \
 
 ## Self-hosting with Docker Compose
 
-See [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) and [deploy/.env.example](deploy/.env.example). The same container image runs both an invite-only production instance and a read-only public demo instance (`MOOSIQ_DEMO_MODE=true`) behind a Cloudflare Zero Trust Tunnel.
+See [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) and [deploy/.env.example](deploy/.env.example) for the invite-only production stack behind a Cloudflare Tunnel with Watchtower updates.
 
 ```bash
 # Create the initial operator account inside the running container
 docker exec moosiq_app /moosiq-server bootstrap
+```
+
+The read-only public demo at [moosiq-demo.hamzaalsarakbi.com](https://moosiq-demo.hamzaalsarakbi.com) runs on Cloudflare Workers with Static Assets from [demo-worker/](demo-worker/):
+
+```bash
+cd web && npm ci && npm run build
+cd ../demo-worker && npx wrangler deploy
 ```
 
 ## CLI and MCP

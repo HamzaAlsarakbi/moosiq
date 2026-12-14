@@ -101,7 +101,7 @@ func (s *Server) setChallengeCookie(w http.ResponseWriter, id string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.challengeCookieName(),
 		Value:    id,
-		Path:     "/api/",
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteLaxMode,
@@ -113,7 +113,7 @@ func (s *Server) clearChallengeCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.challengeCookieName(),
 		Value:    "",
-		Path:     "/api/",
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteLaxMode,

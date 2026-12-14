@@ -229,3 +229,42 @@ func TestSessionCookieAndCSRF(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestHTTPSHostChallengeCookieUsesRootPath(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	srv, err := server.New(st, server.Config{
+		PublicURL:   "https://moosiq.hamzaalsarakbi.com",
+		BuildNumber: "test",
+		BuildCommit: "abc1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := st.CreateInvite("Operator", "bootstrap", true, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/invites/"+code+"/begin", bytes.NewBufferString(`{"username":"hamza"}`))
+	req.Header.Set("Origin", "https://moosiq.hamzaalsarakbi.com")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on invite begin, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var found *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-moosiq_wa" {
+			found = c
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected __Host-moosiq_wa cookie, got %+v", rec.Result().Cookies())
+	}
+	if found.Path != "/" || !found.Secure || !found.HttpOnly || found.Domain != "" {
+		t.Fatalf("__Host- cookie violates RFC 6265bis: %+v", found)
+	}
+}
