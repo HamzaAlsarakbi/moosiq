@@ -2,11 +2,22 @@ package server_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/fxamacker/cbor/v2"
+	_ "modernc.org/sqlite"
 
 	"git.sarakbi-group.com/hamza/moosiq/internal/server"
 	"git.sarakbi-group.com/hamza/moosiq/internal/store"
@@ -266,5 +277,386 @@ func TestHTTPSHostChallengeCookieUsesRootPath(t *testing.T) {
 	}
 	if found.Path != "/" || !found.Secure || !found.HttpOnly || found.Domain != "" {
 		t.Fatalf("__Host- cookie violates RFC 6265bis: %+v", found)
+	}
+}
+
+type fakeAuthenticator struct {
+	rpID       string
+	origin     string
+	credID     []byte
+	userHandle []byte
+	priv       *ecdsa.PrivateKey
+	signCount  uint32
+}
+
+func newFakeAuthenticator(t *testing.T, rpID, origin string, credID []byte) *fakeAuthenticator {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return &fakeAuthenticator{
+		rpID:   rpID,
+		origin: origin,
+		credID: credID,
+		priv:   priv,
+	}
+}
+
+func (a *fakeAuthenticator) createCredential(t *testing.T, beginBody []byte) []byte {
+	t.Helper()
+	var opts struct {
+		PublicKey struct {
+			Challenge string `json:"challenge"`
+			User      struct {
+				ID string `json:"id"`
+			} `json:"user"`
+		} `json:"publicKey"`
+	}
+	if err := json.Unmarshal(beginBody, &opts); err != nil {
+		t.Fatalf("decode begin options: %v", err)
+	}
+	uid, err := base64.RawURLEncoding.DecodeString(opts.PublicKey.User.ID)
+	if err != nil {
+		t.Fatalf("decode user.id: %v", err)
+	}
+	a.userHandle = uid
+
+	coseKey, err := cbor.Marshal(map[int]any{
+		1:  2,  // EC2
+		3:  -7, // ES256
+		-1: 1,  // P-256
+		-2: a.priv.PublicKey.X.FillBytes(make([]byte, 32)),
+		-3: a.priv.PublicKey.Y.FillBytes(make([]byte, 32)),
+	})
+	if err != nil {
+		t.Fatalf("marshal cose key: %v", err)
+	}
+	rpHash := sha256.Sum256([]byte(a.rpID))
+	var authData bytes.Buffer
+	authData.Write(rpHash[:])
+	authData.WriteByte(0x45) // UP | UV | AT
+	authData.Write([]byte{0, 0, 0, 0})
+	authData.Write(make([]byte, 16)) // AAGUID
+	_ = binary.Write(&authData, binary.BigEndian, uint16(len(a.credID)))
+	authData.Write(a.credID)
+	authData.Write(coseKey)
+
+	attObj, err := cbor.Marshal(map[string]any{
+		"fmt":      "none",
+		"attStmt":  map[string]any{},
+		"authData": authData.Bytes(),
+	})
+	if err != nil {
+		t.Fatalf("marshal attestation: %v", err)
+	}
+	clientData, _ := json.Marshal(map[string]any{
+		"type":      "webauthn.create",
+		"challenge": opts.PublicKey.Challenge,
+		"origin":    a.origin,
+	})
+	body, _ := json.Marshal(map[string]any{
+		"id":    base64.RawURLEncoding.EncodeToString(a.credID),
+		"rawId": base64.RawURLEncoding.EncodeToString(a.credID),
+		"type":  "public-key",
+		"response": map[string]any{
+			"attestationObject": base64.RawURLEncoding.EncodeToString(attObj),
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(clientData),
+		},
+	})
+	return body
+}
+
+func (a *fakeAuthenticator) signAssertion(t *testing.T, beginBody []byte, overrideHandle []byte) []byte {
+	t.Helper()
+	var opts struct {
+		PublicKey struct {
+			Challenge string `json:"challenge"`
+		} `json:"publicKey"`
+	}
+	if err := json.Unmarshal(beginBody, &opts); err != nil {
+		t.Fatalf("decode login begin options: %v", err)
+	}
+	a.signCount++
+	rpHash := sha256.Sum256([]byte(a.rpID))
+	var authData bytes.Buffer
+	authData.Write(rpHash[:])
+	authData.WriteByte(0x05) // UP | UV
+	_ = binary.Write(&authData, binary.BigEndian, a.signCount)
+
+	clientData, _ := json.Marshal(map[string]any{
+		"type":      "webauthn.get",
+		"challenge": opts.PublicKey.Challenge,
+		"origin":    a.origin,
+	})
+	cdHash := sha256.Sum256(clientData)
+	signed := append(append([]byte{}, authData.Bytes()...), cdHash[:]...)
+	digest := sha256.Sum256(signed)
+	sig, err := ecdsa.SignASN1(rand.Reader, a.priv, digest[:])
+	if err != nil {
+		t.Fatalf("sign assertion: %v", err)
+	}
+	handle := a.userHandle
+	if overrideHandle != nil {
+		handle = overrideHandle
+	}
+	body, _ := json.Marshal(map[string]any{
+		"id":    base64.RawURLEncoding.EncodeToString(a.credID),
+		"rawId": base64.RawURLEncoding.EncodeToString(a.credID),
+		"type":  "public-key",
+		"response": map[string]any{
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(authData.Bytes()),
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(clientData),
+			"signature":         base64.RawURLEncoding.EncodeToString(sig),
+			"userHandle":        base64.RawURLEncoding.EncodeToString(handle),
+		},
+	})
+	return body
+}
+
+func findCookie(t *testing.T, cookies []*http.Cookie, name string) *http.Cookie {
+	t.Helper()
+	for _, c := range cookies {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("missing cookie %q in %+v", name, cookies)
+	return nil
+}
+
+func TestInvitePasskeyRegisterAndLogin(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	code, _, err := st.CreateInvite("Hamza", "bootstrap", true, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Invite begin + finish.
+	req := httptest.NewRequest(http.MethodPost, "/api/invites/"+code+"/begin", bytes.NewBufferString(`{"username":"hamza"}`))
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on invite begin, got %d: %s", rec.Code, rec.Body.String())
+	}
+	waCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+
+	auth := newFakeAuthenticator(t, "localhost", "http://localhost:8080", []byte("invite-cred-0001"))
+	attBody := auth.createCredential(t, rec.Body.Bytes())
+
+	req = httptest.NewRequest(http.MethodPost, "/api/invites/"+code+"/finish", bytes.NewReader(attBody))
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(waCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on invite finish, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Discoverable passkey login begin + finish with the invite-created passkey.
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login begin, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loginCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+
+	assertBody := auth.signAssertion(t, rec.Body.Bytes(), nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(assertBody))
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(loginCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login finish, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var loginResp struct {
+		User store.User `json:"user"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+	if loginResp.User.Username != "hamza" {
+		t.Fatalf("expected user hamza, got %+v", loginResp.User)
+	}
+	sessCookie := findCookie(t, rec.Result().Cookies(), "moosiq_session")
+	if sessCookie.Value == "" {
+		t.Fatal("expected non-empty session cookie")
+	}
+
+	// 3. Wrong userHandle must be rejected.
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	badCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	badAssert := auth.signAssertion(t, rec.Body.Bytes(), []byte("wrong-user-handle"))
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(badAssert))
+	req.AddCookie(badCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for mismatched userHandle, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Add a second passkey from settings and sign in with it.
+	req = httptest.NewRequest(http.MethodPost, "/api/me/passkeys/begin", nil)
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on add passkey begin, got %d: %s", rec.Code, rec.Body.String())
+	}
+	addCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	secondAuth := newFakeAuthenticator(t, "localhost", "http://localhost:8080", []byte("second-cred-0002"))
+	secondAtt := secondAuth.createCredential(t, rec.Body.Bytes())
+	if !bytes.Equal(secondAuth.userHandle, auth.userHandle) {
+		t.Fatalf("expected add-passkey to reuse user's WebAuthn handle")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/me/passkeys/finish", bytes.NewReader(secondAtt))
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(sessCookie)
+	req.AddCookie(addCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on add passkey finish, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	secondLoginCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	secondAssert := secondAuth.signAssertion(t, rec.Body.Bytes(), nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(secondAssert))
+	req.AddCookie(secondLoginCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login with second passkey, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLegacyInvitePasskeyBackfillsUserHandleAndMigratesSchema(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "moosiq.db")
+
+	// Simulate an existing production database created before passkeys.user_handle existed.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	_, err = rawDB.Exec(`
+CREATE TABLE users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	is_operator INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE passkeys (
+	id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	credential_json BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL
+);`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	_ = rawDB.Close()
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open migrated store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv, err := server.New(st, server.Config{
+		PublicURL:   "http://localhost:8080",
+		BuildNumber: "test",
+		BuildCommit: "abc1234",
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	// Register a passkey via invite, then simulate pre-fix state: NULL user_handle in DB
+	// and an 8-byte synthetic UnixNano userHandle stored on the device.
+	code, _, err := st.CreateInvite("Hamza", "bootstrap", true, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/invites/"+code+"/begin", bytes.NewBufferString(`{"username":"hamza"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	waCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	auth := newFakeAuthenticator(t, "localhost", "http://localhost:8080", []byte("legacy-cred-0001"))
+	attBody := auth.createCredential(t, rec.Body.Bytes())
+	req = httptest.NewRequest(http.MethodPost, "/api/invites/"+code+"/finish", bytes.NewReader(attBody))
+	req.AddCookie(waCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on invite finish, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Clear user_handle in DB to reproduce a pre-fix passkey row, and set device handle to 8-byte tmpID.
+	legacyHandle := make([]byte, 8)
+	binary.BigEndian.PutUint64(legacyHandle, uint64(time.Now().UnixNano()))
+	auth.userHandle = legacyHandle
+	rawDB2, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB2.Exec(`UPDATE passkeys SET user_handle = NULL`); err != nil {
+		_ = rawDB2.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB2.Close()
+
+	// 1. First login succeeds and backfills passkeys.user_handle.
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	loginCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	assertBody := auth.signAssertion(t, rec.Body.Bytes(), nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(assertBody))
+	req.AddCookie(loginCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on legacy passkey login, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify user_handle was persisted.
+	_, pk, err := st.FindUserByPasskeyID(base64.RawURLEncoding.EncodeToString(auth.credID))
+	if err != nil {
+		t.Fatalf("find passkey after backfill: %v", err)
+	}
+	if !bytes.Equal(pk.UserHandle, legacyHandle) {
+		t.Fatalf("expected backfilled user_handle %x, got %x", legacyHandle, pk.UserHandle)
+	}
+
+	// 2. Subsequent login with a different 8-byte handle must fail now that user_handle is pinned.
+	otherHandle := make([]byte, 8)
+	binary.BigEndian.PutUint64(otherHandle, uint64(999999999))
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	loginCookie2 := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	badAssert := auth.signAssertion(t, rec.Body.Bytes(), otherHandle)
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(badAssert))
+	req.AddCookie(loginCookie2)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for mismatched handle after backfill, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
