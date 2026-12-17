@@ -53,6 +53,7 @@ type Passkey struct {
 	UserID         int64     `json:"-"`
 	Name           string    `json:"name"`
 	CredentialJSON []byte    `json:"-"`
+	UserHandle     []byte    `json:"-"`
 	CreatedAt      time.Time `json:"created_at"`
 	LastUsedAt     time.Time `json:"last_used_at"`
 }
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS passkeys (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	name TEXT NOT NULL,
 	credential_json BLOB NOT NULL,
+	user_handle BLOB,
 	created_at INTEGER NOT NULL,
 	last_used_at INTEGER NOT NULL
 );
@@ -244,7 +246,35 @@ CREATE TABLE IF NOT EXISTS practice_sessions (
 CREATE INDEX IF NOT EXISTS idx_practice_user_time ON practice_sessions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_songs_owner ON songs(owner_id);
 `
-	_, err := s.db.Exec(schema)
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	return s.ensureColumn("passkeys", "user_handle", "BLOB")
+}
+
+func (s *Store) ensureColumn(table, column, colType string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + colType)
 	return err
 }
 
@@ -389,7 +419,7 @@ func (s *Store) RevokeInviteByPreview(preview string) error {
 	return nil
 }
 
-func (s *Store) CreateUserWithPasskeyFromInvite(rawCode, username, keyID, keyName string, credJSON []byte) (User, error) {
+func (s *Store) CreateUserWithPasskeyFromInvite(rawCode, username, keyID, keyName string, credJSON, userHandle []byte) (User, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if !ValidUsername(username) {
 		return User{}, ErrInvalid
@@ -427,8 +457,8 @@ func (s *Store) CreateUserWithPasskeyFromInvite(rawCode, username, keyID, keyNam
 	uid, _ := res.LastInsertId()
 
 	if _, err := tx.Exec(
-		`INSERT INTO passkeys (id, user_id, name, credential_json, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		keyID, uid, keyName, credJSON, now.Unix(), now.Unix(),
+		`INSERT INTO passkeys (id, user_id, name, credential_json, user_handle, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		keyID, uid, keyName, credJSON, userHandle, now.Unix(), now.Unix(),
 	); err != nil {
 		return User{}, err
 	}
@@ -540,7 +570,7 @@ func (s *Store) DeleteSession(rawToken string) error {
 }
 
 func (s *Store) ListPasskeys(userID int64) ([]Passkey, error) {
-	rows, err := s.db.Query(`SELECT id, user_id, name, credential_json, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at ASC`, userID)
+	rows, err := s.db.Query(`SELECT id, user_id, name, credential_json, user_handle, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +579,7 @@ func (s *Store) ListPasskeys(userID int64) ([]Passkey, error) {
 	for rows.Next() {
 		var p Passkey
 		var cr, lu int64
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialJSON, &cr, &lu); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialJSON, &p.UserHandle, &cr, &lu); err != nil {
 			return nil, err
 		}
 		p.CreatedAt = time.Unix(cr, 0).UTC()
@@ -562,8 +592,8 @@ func (s *Store) ListPasskeys(userID int64) ([]Passkey, error) {
 func (s *Store) FindUserByPasskeyID(credID string) (User, Passkey, error) {
 	var p Passkey
 	var cr, lu int64
-	err := s.db.QueryRow(`SELECT id, user_id, name, credential_json, created_at, last_used_at FROM passkeys WHERE id = ?`, credID).
-		Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialJSON, &cr, &lu)
+	err := s.db.QueryRow(`SELECT id, user_id, name, credential_json, user_handle, created_at, last_used_at FROM passkeys WHERE id = ?`, credID).
+		Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialJSON, &p.UserHandle, &cr, &lu)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, Passkey{}, ErrNotFound
 	}
@@ -576,17 +606,25 @@ func (s *Store) FindUserByPasskeyID(credID string) (User, Passkey, error) {
 	return u, p, err
 }
 
-func (s *Store) AddPasskey(userID int64, keyID, name string, credJSON []byte) error {
+func (s *Store) AddPasskey(userID int64, keyID, name string, credJSON, userHandle []byte) error {
 	now := time.Now().UTC().Unix()
 	_, err := s.db.Exec(
-		`INSERT INTO passkeys (id, user_id, name, credential_json, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		keyID, userID, name, credJSON, now, now,
+		`INSERT INTO passkeys (id, user_id, name, credential_json, user_handle, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		keyID, userID, name, credJSON, userHandle, now, now,
 	)
 	return err
 }
 
-func (s *Store) UpdatePasskeyCredential(keyID string, credJSON []byte) error {
-	_, err := s.db.Exec(`UPDATE passkeys SET credential_json = ?, last_used_at = ? WHERE id = ?`, credJSON, time.Now().UTC().Unix(), keyID)
+func (s *Store) UpdatePasskeyCredential(keyID string, credJSON, userHandle []byte) error {
+	now := time.Now().UTC().Unix()
+	if len(userHandle) > 0 {
+		_, err := s.db.Exec(
+			`UPDATE passkeys SET credential_json = ?, user_handle = CASE WHEN user_handle IS NULL OR length(user_handle) = 0 THEN ? ELSE user_handle END, last_used_at = ? WHERE id = ?`,
+			credJSON, userHandle, now, keyID,
+		)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE passkeys SET credential_json = ?, last_used_at = ? WHERE id = ?`, credJSON, now, keyID)
 	return err
 }
 
@@ -637,7 +675,7 @@ func (s *Store) GetResetUser(rawCode string) (User, error) {
 	return s.GetUserByID(uid)
 }
 
-func (s *Store) ConsumeResetAndAddPasskey(rawCode, keyID, keyName string, credJSON []byte) (User, error) {
+func (s *Store) ConsumeResetAndAddPasskey(rawCode, keyID, keyName string, credJSON, userHandle []byte) (User, error) {
 	u, err := s.GetResetUser(rawCode)
 	if err != nil {
 		return User{}, err
@@ -648,8 +686,8 @@ func (s *Store) ConsumeResetAndAddPasskey(rawCode, keyID, keyName string, credJS
 		return User{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`INSERT INTO passkeys (id, user_id, name, credential_json, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		keyID, u.ID, keyName, credJSON, now, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO passkeys (id, user_id, name, credential_json, user_handle, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		keyID, u.ID, keyName, credJSON, userHandle, now, now); err != nil {
 		return User{}, err
 	}
 	if _, err := tx.Exec(`UPDATE resets SET used_at = ? WHERE code_hash = ?`, now, HashToken(rawCode)); err != nil {
