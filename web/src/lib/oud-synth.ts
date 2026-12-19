@@ -2,6 +2,7 @@
 // Uses 19 A=440Hz DFT-calibrated nylon multi-samples cached in CacheStorage
 // with an automatic pure-Web-Audio Karplus-Strong fallback when offline.
 
+import { isContextSuspendedOrInterrupted } from "./audio-unlock";
 import { midiToHz, resolveOudPosition, roundQuarterMidi } from "./oud";
 
 export type OudSustainMode = "auto" | "ring" | "tremolo" | "dry";
@@ -476,8 +477,8 @@ export function playOudSynthNote(
   preferredCourse?: number
 ): number {
   const bus = ensureOudBus(ctx);
-  if (ctx.state === "suspended") {
-    void ctx.resume();
+  if (isContextSuspendedOrInterrupted(ctx)) {
+    void ctx.resume().catch(() => {});
   }
   const startAt = ctx.currentTime + Math.max(0, delaySec);
   const pos = resolveOudPosition(midi, preferredCourse);
@@ -562,6 +563,9 @@ export function playOudSynthNote(
 
 export function startHeldOudPluck(ctx: AudioContext, midi: number, courseIdx: number) {
   stopHeldOudPluck(ctx);
+  if (isContextSuspendedOrInterrupted(ctx)) {
+    void ctx.resume().catch(() => {});
+  }
   const q = roundQuarterMidi(midi);
   const bus = ensureOudBus(ctx);
   playOudSynthNote(ctx, q, 2.0, 96, 0, sustainMode === "dry" ? "dry" : "ring", courseIdx);

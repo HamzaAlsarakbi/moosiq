@@ -1,5 +1,12 @@
 import { Soundfont, SplendidGrandPiano } from "smplr";
 import {
+  AudioUnlockController,
+  configureAudioSession,
+  isContextSuspendedOrInterrupted,
+  isIOSPhone,
+  type AudioSessionMode
+} from "./audio-unlock";
+import {
   OUD_SAMPLE_MAP,
   getOudSustainMode,
   isOudSynthReady,
@@ -12,7 +19,7 @@ import {
   type OudSustainMode
 } from "./oud-synth";
 
-export { getOudSustainMode, setOudSustainMode, type OudSustainMode };
+export { getOudSustainMode, setOudSustainMode, type AudioSessionMode, type OudSustainMode };
 
 export interface InstrumentOption {
   id: string;
@@ -64,6 +71,11 @@ const inFlight = new Map<string, Promise<LoadedInst | null>>();
 const hdInFlight = new Set<string>();
 const sustainedStops: { fn: (time?: number) => void; startedAt: number }[] = [];
 
+const unlockController = new AudioUnlockController({
+  getOrCreateCtx: () => ensureAudioCtx(),
+  getExistingCtx: () => audioCtx
+});
+
 class ResilientProgressStorage {
   private cachePromise: Promise<Cache | null>;
   private done = 0;
@@ -108,25 +120,34 @@ class ResilientProgressStorage {
 }
 
 export function ensureAudioCtx(): AudioContext {
+  if (audioCtx && audioCtx.state === "closed") {
+    audioCtx = null;
+    loaded.clear();
+    inFlight.clear();
+    hdInFlight.clear();
+    sustainedStops.length = 0;
+  }
   if (!audioCtx) {
     const AC =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     audioCtx = new AC();
+    unlockController.attachContext(audioCtx);
+    configureAudioSession(unlockController.getSessionMode());
   }
   return audioCtx;
 }
 
-export async function unlockAudio(): Promise<boolean> {
-  const ctx = ensureAudioCtx();
-  if (ctx.state === "suspended") {
-    try {
-      await ctx.resume();
-    } catch {
-      return false;
-    }
-  }
-  return ctx.state === "running";
+export function unlockAudio(): Promise<boolean> {
+  return unlockController.unlock({ fromUserGesture: true });
+}
+
+export function setAudioSessionMode(mode: AudioSessionMode): boolean {
+  return unlockController.setSessionMode(mode);
+}
+
+export function installAudioLifecycleHandlers(): () => void {
+  return unlockController.installLifecycleHandlers();
 }
 
 export function isInstrumentReady(id: string): boolean {
@@ -199,6 +220,7 @@ export async function loadInstrument(
           }
         } as ConstructorParameters<typeof SplendidGrandPiano>[1]);
         await fastInst.load;
+        if (audioCtx !== ctx) return null;
         const entry: LoadedInst = { inst: fastInst, tier: "fast" };
         loaded.set(info.id, entry);
         const loadMs = Math.round(performance.now() - t0);
@@ -210,8 +232,9 @@ export async function loadInstrument(
           loadMs
         });
 
-        // Stage 2: Silently hydrate full 5-velocity-layer Studio HD grand in background
-        if (!hdInFlight.has(info.id)) {
+        // Stage 2: Silently hydrate full 5-velocity-layer Studio HD grand in background.
+        // Skip on iPhone/iPod to avoid WebKit Jetsam OOM from decoding 303 uncompressed PCM buffers.
+        if (!isIOSPhone() && !hdInFlight.has(info.id)) {
           hdInFlight.add(info.id);
           const hdStorage = new ResilientProgressStorage(303);
           const fullInst = new SplendidGrandPiano(ctx, {
@@ -222,6 +245,7 @@ export async function loadInstrument(
           } as ConstructorParameters<typeof SplendidGrandPiano>[1]);
           void fullInst.load
             .then(() => {
+              if (audioCtx !== ctx) return;
               loaded.set(info.id, { inst: fullInst, tier: "hd" });
               onProgress?.({
                 status: "hd",
@@ -246,6 +270,7 @@ export async function loadInstrument(
         disableScheduler: true
       } as ConstructorParameters<typeof Soundfont>[1]);
       await sfInst.load;
+      if (audioCtx !== ctx) return null;
       const entry: LoadedInst = { inst: sfInst, tier: "hd" };
       loaded.set(info.id, entry);
       const loadMs = Math.round(performance.now() - t0);
@@ -255,7 +280,7 @@ export async function loadInstrument(
       onProgress?.({ status: "error", pct: 0, loadedFiles: 0, totalFiles: expectedFiles });
       return null;
     } finally {
-      inFlight.delete(info.id);
+      if (audioCtx === ctx) inFlight.delete(info.id);
     }
   })();
 
@@ -274,20 +299,26 @@ export function playNoteSound(
 ) {
   if (instId === "oud") {
     const ctx = ensureAudioCtx();
+    if (isContextSuspendedOrInterrupted(ctx)) {
+      void ctx.resume().catch(() => {});
+    }
     playOudSynthNote(ctx, midi, durSec, velocity, delaySec, undefined, preferredCourse);
     return;
   }
   const entry = loaded.get(instId);
   if (!entry) return;
   const ctx = ensureAudioCtx();
-  if (ctx.state === "suspended") {
-    void ctx.resume();
+  if (isContextSuspendedOrInterrupted(ctx)) {
+    void ctx.resume().catch(() => {});
   }
   const effDur = pedaled ? Math.max(durSec + 1.85, 3.1) : Math.max(0.28, durSec);
   const clampedVel = Math.max(12, Math.min(127, Math.round(velocity)));
 
   try {
-    const startAt = delaySec > 0 ? ctx.currentTime + delaySec : ctx.currentTime;
+    const startAt = Math.max(
+      ctx.currentTime,
+      delaySec > 0 ? ctx.currentTime + delaySec : ctx.currentTime
+    );
     const opts: Record<string, unknown> = {
       note: midi,
       duration: effDur,
@@ -364,6 +395,9 @@ export function stopAllAudio(instId: string) {
 
 export function playMetronomeClick(accent: boolean) {
   const ctx = ensureAudioCtx();
+  if (isContextSuspendedOrInterrupted(ctx)) {
+    void ctx.resume().catch(() => {});
+  }
   const now = ctx.currentTime;
   const o = ctx.createOscillator();
   const g = ctx.createGain();

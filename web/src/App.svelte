@@ -10,6 +10,7 @@
   import OperatorView from "./views/OperatorView.svelte";
   import SettingsView from "./views/SettingsView.svelte";
   import { getMe, listSongs, logout } from "./lib/api";
+  import { installAudioLifecycleHandlers } from "./lib/audio";
   import type { SongSummary, User } from "./lib/types";
 
   let ready = $state(false);
@@ -123,10 +124,12 @@
   }
 
   onMount(() => {
+    const teardownAudio = installAudioLifecycleHandlers();
     void bootstrap();
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("resize", updateIndicator);
     return () => {
+      teardownAudio();
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("resize", updateIndicator);
     };

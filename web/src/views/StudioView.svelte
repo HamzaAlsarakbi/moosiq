@@ -11,6 +11,7 @@
     playMetronomeClick,
     playNoteSound,
     releaseDamperPedalAudio,
+    setAudioSessionMode,
     setOudSustainMode,
     startHeldOudSound,
     stopAllAudio,
@@ -996,11 +997,17 @@
 
   async function setPlaying(next: boolean) {
     if (next) {
+      const unlockPromise = unlockAudio();
+      let waitedPreload = false;
       if (!isInstrumentReady(instId)) {
+        waitedPreload = true;
         await preloadInstrument(instId);
         if (!isInstrumentReady(instId)) return;
       }
-      await unlockAudio();
+      await unlockPromise;
+      if (waitedPreload) {
+        await unlockAudio();
+      }
       playing = true;
       if (!sessionStartTs) sessionStartTs = Date.now();
       runLoop();
@@ -1314,6 +1321,7 @@
       micTracker.reset();
       oudMicTracker.reset();
       micEnabled = false;
+      setAudioSessionMode("playback");
       micHeard = "idle";
       oudMicLabel = "";
       oudMicCents = null;
@@ -1321,11 +1329,13 @@
       return;
     }
     try {
+      setAudioSessionMode("play-and-record");
       const c = ensureAudioCtx();
       await unlockAudio();
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       });
+      await unlockAudio();
       const src = c.createMediaStreamSource(micStream);
       micAnalyser = c.createAnalyser();
       micAnalyser.fftSize = 8192;
@@ -1344,6 +1354,7 @@
       );
       runLoop();
     } catch {
+      setAudioSessionMode("playback");
       onToast("Mic permission blocked or unavailable");
     }
   }
@@ -1583,6 +1594,9 @@
     clearTimeout(oudPluckClearTimer);
     stopAllAudio(instId);
     micStream?.getTracks().forEach((t) => t.stop());
+    if (micEnabled) {
+      setAudioSessionMode("playback");
+    }
   });
 </script>
 
@@ -1654,6 +1668,7 @@
           bind:value={instId}
           onchange={() => {
             const picked = instId;
+            void unlockAudio();
             if (playing) void setPlaying(false);
             void preloadInstrument(picked).then(async () => {
               if (picked !== instId || !isInstrumentReady(picked)) return;
