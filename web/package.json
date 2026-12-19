@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test src/lib/pitch.test.ts src/lib/oud.test.ts"
+    "test": "node --test src/lib/pitch.test.ts src/lib/oud.test.ts src/lib/music.test.ts"
   },
   "dependencies": {
     "smplr": "^0.15.1",

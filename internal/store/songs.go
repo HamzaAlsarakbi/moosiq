@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -92,6 +93,8 @@ func (s *Store) readBlob(sha string) ([]byte, error) {
 	return os.ReadFile(s.blobPath(sha))
 }
 
+var validTimeSigRe = regexp.MustCompile(`^([1-9]|1[0-2])/(2|4|8)$`)
+
 // ValidateSong checks song JSON structure and returns the normalized payload.
 func ValidateSong(raw []byte) (builtin.Song, error) {
 	if len(raw) == 0 || len(raw) > MaxSongBytes {
@@ -121,6 +124,10 @@ func ValidateSong(raw []byte) (builtin.Song, error) {
 	}
 	if song.Instrument != "piano" && song.Instrument != "oud" {
 		return builtin.Song{}, fmt.Errorf("%w: instrument must be piano or oud", ErrInvalid)
+	}
+	song.TimeSig = strings.TrimSpace(song.TimeSig)
+	if song.TimeSig != "" && !validTimeSigRe.MatchString(song.TimeSig) {
+		return builtin.Song{}, fmt.Errorf("%w: timeSig must match N/D (N=1..12, D=2|4|8)", ErrInvalid)
 	}
 	if song.BPM < 20 || song.BPM > 300 {
 		return builtin.Song{}, fmt.Errorf("%w: bpm must be 20..300", ErrInvalid)

@@ -12,7 +12,7 @@ import {
   Tuplet,
   Voice
 } from "vexflow";
-import { parseTimeSig } from "./oud";
+import { parseSpellingToVex, parseTimeSig } from "./music";
 import type { NoteEvent, SongPayload } from "./types";
 
 export interface VFMeasureBox {
@@ -46,52 +46,6 @@ export interface SheetRenderResult {
   endBar: number;
 }
 
-const KEY_SHARPS: Record<string, Set<string>> = {
-  "C#m": new Set(["f", "c", "g", "d"]),
-  Am: new Set(),
-  C: new Set()
-};
-
-function parseSpellingToVex(
-  sp: string,
-  midi: number,
-  vfKey: string,
-  barAcc: Map<string, string>,
-  octaveShift = 0
-) {
-  let letter: string;
-  let acc: string;
-  let octNum: number;
-  const m = sp ? /^([A-Ga-g])(#{1,2}|b{1,2}|db|\+\+|d|\+)?(\d)$/.exec(sp) : null;
-  if (m) {
-    letter = m[1].toLowerCase();
-    acc = m[2] || "";
-    octNum = Number(m[3]) + octaveShift;
-  } else {
-    const names = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
-    const rounded = Math.round(midi);
-    const nm = names[((rounded % 12) + 12) % 12];
-    letter = nm[0];
-    acc = nm.length > 1 ? nm.slice(1) : "";
-    octNum = Math.floor(rounded / 12) - 1 + octaveShift;
-  }
-  const oct = String(octNum);
-  const keySet = KEY_SHARPS[vfKey] || new Set<string>();
-  const defaultAcc = keySet.has(letter) ? "#" : "";
-  const slot = letter + oct;
-  const curAcc = barAcc.has(slot) ? barAcc.get(slot)! : defaultAcc;
-  let drawAcc: string | null = null;
-  if (acc !== curAcc) {
-    drawAcc = acc === "" ? "n" : acc;
-    barAcc.set(slot, acc);
-  }
-  // VexFlow 4 StaveNote rejects microtonal tokens inside key strings (e.g. "ed/4").
-  // Pass clean "${letter}/${oct}" for microtonals and attach Accidental(drawAcc) explicitly.
-  const isMicrotonal = acc === "d" || acc === "+" || acc === "db" || acc === "++";
-  const key = isMicrotonal ? `${letter}/${oct}` : `${letter}${acc}/${oct}`;
-  return { key, drawAcc };
-}
-
 function durToVex(beats: number, allowTriplets = true) {
   if (beats >= 3.85) return { d: "w", dots: 0, triplet: false };
   if (beats >= 2.35) return { d: "hd", dots: 1, triplet: false };
@@ -104,9 +58,31 @@ function durToVex(beats: number, allowTriplets = true) {
   return { d: "16", dots: 0, triplet: false };
 }
 
+function decomposeRests(beats: number, clef: "treble" | "bass"): StaveNote[] {
+  const key = clef === "treble" ? "b/4" : "d/3";
+  const out: StaveNote[] = [];
+  let rem = beats;
+  const units: [number, string][] = [
+    [2.0, "hr"],
+    [1.0, "qr"],
+    [0.5, "8r"],
+    [0.25, "16r"]
+  ];
+  for (const [val, dur] of units) {
+    while (rem >= val - 0.04) {
+      const rn = new StaveNote({ clef, keys: [key], duration: dur });
+      rn.setStyle({ fillStyle: "rgba(244,239,230,0.48)", strokeStyle: "rgba(244,239,230,0.48)" });
+      out.push(rn);
+      rem -= val;
+    }
+  }
+  return out;
+}
+
 interface BuiltNote {
   vfNote: StaveNote;
   triplet: boolean;
+  isRest: boolean;
   meta: { hand: "R" | "L"; ids: number[] } | null;
 }
 
@@ -130,13 +106,21 @@ function buildBarNotes(
   }
   const onsets = [...groups.keys()].sort((a, b) => a - b);
   if (!onsets.length) {
-    return [{ vfNote: new StaveNote({ clef, keys: [clef === "treble" ? "b/4" : "d/3"], duration: "wr" }), triplet: false, meta: null }];
+    const rn = new StaveNote({ clef, keys: [clef === "treble" ? "b/4" : "d/3"], duration: "wr" });
+    rn.setStyle({ fillStyle: "rgba(244,239,230,0.44)", strokeStyle: "rgba(244,239,230,0.44)" });
+    return [{ vfNote: rn, triplet: false, isRest: true, meta: null }];
   }
 
   const barAcc = new Map<string, string>();
   const active = handFilter === "both" || handFilter === hand;
   const baseCol = active ? (hand === "R" ? "#d6f2ea" : "#f5d7c6") : "rgba(189,181,167,0.26)";
   const out: BuiltNote[] = [];
+
+  if (onsets[0] - b0 >= 0.24) {
+    for (const rn of decomposeRests(onsets[0] - b0, clef)) {
+      out.push({ vfNote: rn, triplet: false, isRest: true, meta: null });
+    }
+  }
 
   onsets.forEach((onset, idx) => {
     const list = groups.get(onset)!.sort((a, b) => a.midi - b.midi);
@@ -161,7 +145,7 @@ function buildBarNotes(
     });
     if (dots > 0) Dot.buildAndAttach([sn], { all: true });
     sn.setStyle({ fillStyle: baseCol, strokeStyle: baseCol });
-    out.push({ vfNote: sn, triplet, meta: { hand, ids: list.map((x) => x.id) } });
+    out.push({ vfNote: sn, triplet, isRest: false, meta: { hand, ids: list.map((x) => x.id) } });
   });
   return out;
 }
@@ -172,7 +156,18 @@ function buildBeamsAndTuplets(pack: BuiltNote[], beamColor: string) {
   const regular: StaveNote[] = [];
   let i = 0;
   while (i < pack.length) {
-    if (pack[i].triplet && i + 2 < pack.length && pack[i + 1].triplet && pack[i + 2].triplet) {
+    if (pack[i].isRest) {
+      i++;
+      continue;
+    }
+    if (
+      pack[i].triplet &&
+      i + 2 < pack.length &&
+      !pack[i + 1].isRest &&
+      !pack[i + 2].isRest &&
+      pack[i + 1].triplet &&
+      pack[i + 2].triplet
+    ) {
       const grp = [pack[i].vfNote, pack[i + 1].vfNote, pack[i + 2].vfNote];
       try {
         const bm = new Beam(grp);
@@ -251,7 +246,7 @@ function renderOudSheet(
     if (idx === 0) {
       stave.addClef("treble", "default", "8vb");
       if (b === 0) {
-        stave.addTimeSignature(ts.vexTimeSig);
+        stave.addTimeSignature(ts.label);
       }
     }
     if (b === song.bars - 1) {
@@ -302,7 +297,7 @@ function renderOudSheet(
     }
 
     if (vfNotes.length) {
-      const voice = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(vfNotes);
+      const voice = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(vfNotes);
       // Generate beams before voice.draw so VexFlow suppresses individual flags on beamed 8th/16th notes.
       let beams: Beam[] = [];
       try {
@@ -331,7 +326,7 @@ function renderOudSheet(
     } else {
       const rest = new StaveNote({ clef: "treble", keys: ["b/4"], duration: "wr" });
       rest.setStyle({ fillStyle: "rgba(189,181,167,0.45)", strokeStyle: "rgba(189,181,167,0.45)" });
-      const voice = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables([rest]);
+      const voice = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables([rest]);
       new Formatter().joinVoices([voice]).format([voice], barInnerW);
       voice.draw(ctx, stave);
     }
@@ -426,8 +421,8 @@ export function renderSheet(
         bass.addKeySignature(song.vfKey);
       }
       if (b === 0) {
-        treble.addTimeSignature(ts.vexTimeSig);
-        bass.addTimeSignature(ts.vexTimeSig);
+        treble.addTimeSignature(ts.label);
+        bass.addTimeSignature(ts.label);
       }
     }
     if (b === song.bars - 1) {
@@ -463,8 +458,8 @@ export function renderSheet(
       }
     }
 
-    const vR = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
-    const vL = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
+    const vR = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
+    const vL = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
     const btR = buildBeamsAndTuplets(rhPack, "#d6f2ea");
     const btL = buildBeamsAndTuplets(lhPack, "#f5d7c6");
 

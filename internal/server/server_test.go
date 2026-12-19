@@ -83,8 +83,34 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &songs); err != nil {
 		t.Fatal(err)
 	}
-	if len(songs) < 4 {
-		t.Fatalf("expected at least 4 starter songs, got %d", len(songs))
+	if len(songs) < 5 {
+		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
+	}
+	var hasMerry bool
+	for _, s := range songs {
+		if s.Slug == "merry-go-round-of-life" {
+			hasMerry = true
+			break
+		}
+	}
+	if !hasMerry {
+		t.Fatalf("expected merry-go-round-of-life in /api/songs")
+	}
+
+	// Operator can fetch merry-go-round-of-life with 3/4 time signature and Gm key signature.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/merry-go-round-of-life", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for merry-go-round-of-life, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var merryPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &merryPayload); err != nil {
+		t.Fatal(err)
+	}
+	if merryPayload["timeSig"] != "3/4" || merryPayload["vfKey"] != "Gm" {
+		t.Fatalf("unexpected merry-go-round-of-life metadata: timeSig=%v vfKey=%v", merryPayload["timeSig"], merryPayload["vfKey"])
 	}
 
 	// Member cannot access operator endpoint.

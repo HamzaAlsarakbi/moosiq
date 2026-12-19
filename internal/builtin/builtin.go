@@ -75,11 +75,12 @@ func Load() ([]Entry, error) {
 		out = append(out, Entry{Song: s, Raw: raw})
 	}
 	order := map[string]int{
-		"moonlight-sonata-1":    0,
-		"cornfield-chase":       1,
-		"clair-de-lune":         2,
-		"nuvole-bianche":        3,
-		"al-rozana":             10,
+		"moonlight-sonata-1":     0,
+		"merry-go-round-of-life": 1,
+		"cornfield-chase":        2,
+		"clair-de-lune":          3,
+		"nuvole-bianche":         4,
+		"al-rozana":              10,
 		"bint-el-shalabiya":     11,
 		"fog-el-nakhel":         12,
 		"lamma-bada-yatathanna": 13,

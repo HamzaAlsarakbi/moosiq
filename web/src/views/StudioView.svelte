@@ -20,9 +20,9 @@
     type AudioStatus,
     type OudSustainMode
   } from "../lib/audio";
+  import { parseTimeSig } from "../lib/music";
   import {
     formatQuarterNote,
-    parseTimeSig,
     resolveOudPosition,
     roundQuarterMidi,
     type OudPosition
@@ -479,7 +479,7 @@
     sheetTotalPages = res.totalPages;
     if (song.instrument === "oud") {
       const ts = parseTimeSig(song.timeSig);
-      sheetRangeLabel = `8vb Arabic Treble Staff · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars} · ${ts.vexTimeSig}`;
+      sheetRangeLabel = `8vb Arabic Treble Staff · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars} · ${ts.label}`;
     } else {
       sheetRangeLabel = `Page ${res.page + 1} / ${res.totalPages} · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars}`;
     }
