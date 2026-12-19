@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  resolveKeyAccidental,
+  parseSpellingToVex,
+  decomposeRestDurations
+} from "./sheet.ts";
+
+test("resolveKeyAccidental covers standard sharp, flat, and neutral key signatures", () => {
+  assert.equal(resolveKeyAccidental("C", "f"), "");
+  assert.equal(resolveKeyAccidental("Am", "g"), "");
+  assert.equal(resolveKeyAccidental("G", "f"), "#");
+  assert.equal(resolveKeyAccidental("G", "c"), "");
+  assert.equal(resolveKeyAccidental("D", "f"), "#");
+  assert.equal(resolveKeyAccidental("D", "c"), "#");
+  assert.equal(resolveKeyAccidental("C#m", "d"), "#");
+  assert.equal(resolveKeyAccidental("F", "b"), "b");
+  assert.equal(resolveKeyAccidental("F", "e"), "");
+  assert.equal(resolveKeyAccidental("Bb", "b"), "b");
+  assert.equal(resolveKeyAccidental("Bb", "e"), "b");
+  assert.equal(resolveKeyAccidental("Eb", "a"), "b");
+  assert.equal(resolveKeyAccidental("Dm", "b"), "b");
+  assert.equal(resolveKeyAccidental("Gm", "e"), "b");
+  assert.equal(resolveKeyAccidental("Cm", "a"), "b");
+  assert.equal(resolveKeyAccidental("Unknown", "f"), "");
+});
+
+test("parseSpellingToVex tracks sharp keys, flat keys, naturals, and per-bar accidental state", () => {
+  // G major (F# in key sig)
+  const gBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("F#4", 66, "G", gBar), { key: "f#/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("F4", 65, "G", gBar), { key: "f/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("F4", 65, "G", gBar), { key: "f/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("F#4", 66, "G", gBar), { key: "f#/4", drawAcc: "#" });
+
+  // F major (Bb in key sig)
+  const fBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Bb3", 58, "F", fBar), { key: "bb/3", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("B3", 59, "F", fBar), { key: "b/3", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("Bb3", 58, "F", fBar), { key: "bb/3", drawAcc: "b" });
+
+  // A minor harmonic leading tone G# and natural cancellation
+  const amBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("G#4", 68, "Am", amBar), { key: "g#/4", drawAcc: "#" });
+  assert.deepEqual(parseSpellingToVex("G4", 67, "Am", amBar), { key: "g/4", drawAcc: "n" });
+
+  // D minor (Bb in key sig, C# raised leading tone)
+  const dmBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Bb3", 58, "Dm", dmBar), { key: "bb/3", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("C#4", 61, "Dm", dmBar), { key: "c#/4", drawAcc: "#" });
+
+  // Microtonal oud spelling remains compatible
+  const oudBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Ed3", 51.5, "", oudBar, 1), { key: "e/4", drawAcc: "d" });
+});
+
+test("decomposeRestDurations splits leading bar gaps into standard VexFlow rests", () => {
+  assert.deepEqual(decomposeRestDurations(0), []);
+  assert.deepEqual(decomposeRestDurations(0.1), []);
+  assert.deepEqual(decomposeRestDurations(0.25), ["16r"]);
+  assert.deepEqual(decomposeRestDurations(0.5), ["8r"]);
+  assert.deepEqual(decomposeRestDurations(1), ["qr"]);
+  assert.deepEqual(decomposeRestDurations(1.5), ["qr", "8r"]);
+  assert.deepEqual(decomposeRestDurations(2), ["hr"]);
+  assert.deepEqual(decomposeRestDurations(2.5), ["hr", "8r"]);
+  assert.deepEqual(decomposeRestDurations(3), ["hr", "qr"]);
+  assert.deepEqual(decomposeRestDurations(3.5), ["hr", "qr", "8r"]);
+});

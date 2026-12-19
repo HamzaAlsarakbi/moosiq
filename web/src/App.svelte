@@ -11,6 +11,7 @@
   import SettingsView from "./views/SettingsView.svelte";
   import { getMe, listSongs, logout } from "./lib/api";
   import { installAudioLifecycleHandlers } from "./lib/audio";
+  import { isPianoCourseSlug } from "./lib/courses";
   import type { SongSummary, User } from "./lib/types";
 
   let ready = $state(false);
@@ -18,6 +19,7 @@
   let demoMode = $state(false);
   let publicUrl = $state("https://moosiq.hamzaalsarakbi.com");
   let songs = $state<SongSummary[]>([]);
+  let courseSongs = $state<SongSummary[]>([]);
   let songScope = $state("mine");
   let hash = $state(location.hash.replace(/^#\/?/, ""));
   let cmdOpen = $state(false);
@@ -47,6 +49,9 @@
     if (route.path === "history") return "history";
     if (route.path === "learn") return "learn";
     if (route.path === "operator") return "operator";
+    if (route.path.startsWith("play/") && (route.params.get("from") === "courses" || isPianoCourseSlug(route.path.slice(5)))) {
+      return "learn";
+    }
     if (route.path === "" || route.path.startsWith("play/")) return "songs";
     return "";
   });
@@ -62,7 +67,24 @@
     if (!user) return;
     songScope = scope;
     try {
-      songs = await listSongs(scope);
+      const list = await listSongs(scope);
+      songs = list;
+      if (scope !== "shared") {
+        courseSongs = list;
+      }
+    } catch {
+      // handled per-view
+    }
+  }
+
+  async function refreshCourseSongs() {
+    if (!user) return;
+    try {
+      const list = await listSongs("mine");
+      courseSongs = list;
+      if (songScope === "mine") {
+        songs = list;
+      }
     } catch {
       // handled per-view
     }
@@ -103,6 +125,13 @@
 
   function onHashChange() {
     hash = location.hash.replace(/^#\/?/, "");
+    const nextPath = hash.split("?")[0] || "";
+    if (!user) return;
+    if (nextPath === "learn") {
+      void refreshCourseSongs();
+    } else if (nextPath === "") {
+      void loadSongs(songScope);
+    }
   }
 
   function onGlobalKey(e: KeyboardEvent) {
@@ -120,6 +149,7 @@
     await logout();
     user = null;
     songs = [];
+    courseSongs = [];
     location.hash = "#/login";
   }
 
@@ -228,13 +258,14 @@
       <StudioView
         slug={route.path.slice(5)}
         initialView={viewParam === "tiles" || viewParam === "sheet" || viewParam === "split" || viewParam === "neck" ? viewParam : undefined}
+        fromCourses={route.params.get("from") === "courses"}
         demo={demoMode}
         onToast={showToast}
       />
     {:else if route.path === "history"}
       <HistoryView />
     {:else if route.path === "learn"}
-      <CoursesView />
+      <CoursesView songs={courseSongs} />
     {:else if route.path === "operator" && user.operator}
       <OperatorView onToast={showToast} />
     {:else if route.path === "settings"}

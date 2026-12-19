@@ -19,8 +19,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin.Load failed: %v", err)
 	}
-	if len(entries) != 15 {
-		t.Fatalf("expected 15 built-in songs (5 piano + 10 oud), got %d", len(entries))
+	if len(entries) != 27 {
+		t.Fatalf("expected 27 built-in songs (17 piano + 10 oud), got %d", len(entries))
 	}
 
 	pianoCount := 0
@@ -66,11 +66,112 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 		}
 	}
 
-	if pianoCount != 5 {
-		t.Fatalf("expected 5 piano built-ins, got %d", pianoCount)
+	if pianoCount != 17 {
+		t.Fatalf("expected 17 piano built-ins, got %d", pianoCount)
 	}
 	if oudCount != 10 {
 		t.Fatalf("expected 10 oud built-ins, got %d", oudCount)
+	}
+
+	pianoCourseSlugs := []string{
+		"piano-five-finger-c",
+		"piano-finger-independence",
+		"piano-thumb-under-crossing",
+		"piano-c-major-scale-arp",
+		"piano-g-major-scale-arp",
+		"piano-a-d-minor-scales",
+		"piano-triads-inversions-c",
+		"piano-voice-leading-cadences",
+		"piano-broken-chord-accompaniment",
+		"piano-rhythm-subdivisions",
+		"piano-hand-independence-ostinato",
+		"piano-two-hand-coordination-etude",
+	}
+	validVFKeys := map[string]bool{
+		"C": true, "G": true, "D": true, "A": true, "E": true,
+		"F": true, "Bb": true, "Eb": true,
+		"Am": true, "Em": true, "Bm": true, "F#m": true, "C#m": true,
+		"Dm": true, "Gm": true, "Cm": true,
+	}
+	timeSigBeats := map[string]float64{
+		"4/4": 4,
+		"3/4": 3,
+		"2/4": 2,
+	}
+	slugIdx := map[string]int{}
+	for idx, e := range entries {
+		slugIdx[e.Song.Slug] = idx
+	}
+	prevIdx := -1
+	for _, slug := range pianoCourseSlugs {
+		e, ok := bySlug[slug]
+		if !ok {
+			t.Fatalf("missing expected piano course built-in %s", slug)
+		}
+		if slugIdx[slug] <= prevIdx {
+			t.Fatalf("piano course built-in %s out of deterministic order (idx=%d <= prev=%d)", slug, slugIdx[slug], prevIdx)
+		}
+		prevIdx = slugIdx[slug]
+		if e.Song.Instrument != "piano" {
+			t.Fatalf("piano course %s has instrument %q, want piano", slug, e.Song.Instrument)
+		}
+		if e.Song.Folder != "Piano Courses" {
+			t.Fatalf("piano course %s has folder %q, want %q", slug, e.Song.Folder, "Piano Courses")
+		}
+		if !validVFKeys[e.Song.VFKey] {
+			t.Fatalf("piano course %s has invalid vfKey %q", slug, e.Song.VFKey)
+		}
+		bpb, ok := timeSigBeats[e.Song.TimeSig]
+		if !ok {
+			t.Fatalf("piano course %s has unexpected timeSig %q", slug, e.Song.TimeSig)
+		}
+		totalBeats := float64(e.Song.Bars) * bpb
+		hasLH, hasRH := false, false
+		for i, tuple := range e.Song.Notes {
+			if len(tuple) < 6 {
+				t.Fatalf("piano course %s note %d has %d elements, want >= 6", slug, i, len(tuple))
+			}
+			start, okS := tuple[0].(float64)
+			dur, okD := tuple[1].(float64)
+			midi, okM := tuple[2].(float64)
+			hand, okH := tuple[3].(float64)
+			sp, okSp := tuple[5].(string)
+			if !okS || !okD || !okM || !okH || !okSp {
+				t.Fatalf("piano course %s note %d has invalid field types: %#v", slug, i, tuple)
+			}
+			if start < -1e-6 || dur <= 0 || start+dur > totalBeats+1e-6 {
+				t.Fatalf("piano course %s note %d [%.3f..%.3f] out of range [0, %.1f]", slug, i, start, start+dur, totalBeats)
+			}
+			if math.Abs(midi-math.Round(midi)) > 1e-6 || midi < 21 || midi > 108 {
+				t.Fatalf("piano course %s note %d midi %.3f not integer in [21, 108]", slug, i, midi)
+			}
+			if midi < 43 || midi > 84 {
+				t.Fatalf("piano course %s note %d midi %.0f outside compact iPad range [43, 84]", slug, i, midi)
+			}
+			if hand == 0 {
+				hasLH = true
+			} else if hand == 1 {
+				hasRH = true
+			} else {
+				t.Fatalf("piano course %s note %d hand %.0f must be 0 or 1", slug, i, hand)
+			}
+			if strings.TrimSpace(sp) == "" {
+				t.Fatalf("piano course %s note %d missing explicit spelling", slug, i)
+			}
+		}
+		if !hasLH || !hasRH {
+			t.Fatalf("piano course %s must include both hands (lh=%v, rh=%v)", slug, hasLH, hasRH)
+		}
+		if slug == "piano-two-hand-coordination-etude" {
+			if e.Song.TimeSig != "3/4" || totalBeats != 24 {
+				t.Fatalf("lesson 12 expected 3/4 with 24 total beats, got %s / %.1f", e.Song.TimeSig, totalBeats)
+			}
+			for _, ch := range e.Song.Chords {
+				if math.Mod(ch.Beat, 3) != 0 {
+					t.Fatalf("lesson 12 chord %q at beat %.2f not aligned to multiple of 3", ch.Label, ch.Beat)
+				}
+			}
+		}
 	}
 
 	// Verify quarter-tone maqam songs actually contain fractional .5 MIDI values and d/+ spellings.

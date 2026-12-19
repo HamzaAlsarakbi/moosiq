@@ -470,3 +470,264 @@ a.lesson.clickable:hover {
 @media (max-width: 880px) {
   .oud-neck-shell { padding: 10px 10px 12px; }
 }
+
+/* Progressive Piano Courses & Studio course navigation */
+.courses-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.curriculum-summary {
+  margin-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding: 13px 18px;
+  border: 1px solid var(--wire);
+  border-radius: var(--r-l);
+  background: linear-gradient(180deg, rgba(63, 185, 152, 0.05), rgba(20, 22, 21, 0.96));
+}
+.curriculum-summary-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.curriculum-kpi {
+  font: 600 14px/1.2 var(--sans);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.curriculum-sub {
+  font-size: 12.5px;
+  color: var(--mist);
+  text-wrap: pretty;
+}
+.course-stack {
+  margin-top: 18px;
+  display: grid;
+  gap: 20px;
+}
+.course-block {
+  border: 1px solid var(--wire);
+  border-radius: var(--r-l);
+  background: rgba(20, 22, 21, 0.65);
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+.course-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.course-head-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.course-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--well);
+  border: 1px solid var(--wire-2);
+  font: 600 11px/1 var(--mono);
+  color: var(--rh);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.course-head h2 {
+  font-size: 16px;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.course-desc {
+  margin: -6px 0 0;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--mist);
+  max-width: 72ch;
+  text-wrap: pretty;
+}
+.course-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--well);
+  border: 1px solid var(--wire);
+  font: 500 11.5px/1 var(--mono);
+  color: var(--haze);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.course-progress.complete {
+  border-color: rgba(110, 231, 183, 0.36);
+  background: rgba(110, 231, 183, 0.08);
+  color: var(--go);
+}
+.course-progress .mini-bar {
+  width: 48px;
+  height: 5px;
+}
+.course-block .course-grid {
+  margin-top: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.lesson.clickable {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+.lesson-body {
+  display: grid;
+  gap: 7px;
+}
+.lesson-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lesson-card-title {
+  font: 600 14.5px/1.3 var(--sans);
+  letter-spacing: -0.012em;
+  margin: 0;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.lesson-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--mist);
+  text-wrap: pretty;
+}
+.lesson-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font: 500 11.5px/1.2 var(--mono);
+  color: var(--haze);
+  font-variant-numeric: tabular-nums;
+}
+.lesson-meta-sep {
+  color: var(--fog);
+}
+.lesson-acc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 600 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--wire-2);
+  color: var(--haze);
+  background: var(--well);
+  white-space: nowrap;
+  flex: none;
+}
+.lesson-acc-pill.mastered {
+  color: var(--go);
+  border-color: rgba(110, 231, 183, 0.38);
+  background: rgba(110, 231, 183, 0.09);
+}
+.lesson-acc-pill.started {
+  color: var(--accent-hi);
+  border-color: rgba(217, 155, 78, 0.38);
+  background: rgba(217, 155, 78, 0.09);
+}
+.lesson.clickable .lesson-foot {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wire);
+}
+.lesson-focus {
+  color: var(--haze);
+  font-size: 11px;
+}
+.oud-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.studio-nav-back {
+  flex: none;
+}
+.studio-course-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(63, 185, 152, 0.09);
+  border: 1px solid rgba(63, 185, 152, 0.3);
+  font: 500 11px/1 var(--mono);
+  color: #66d7b8;
+  white-space: nowrap;
+}
+.studio-next {
+  border-color: rgba(217, 155, 78, 0.42);
+  background: rgba(217, 155, 78, 0.1);
+  color: var(--accent-hi);
+}
+.studio-next:hover {
+  background: rgba(217, 155, 78, 0.18);
+  border-color: rgba(234, 180, 100, 0.62);
+  color: var(--ink);
+}
+
+@media (max-width: 1024px) {
+  .course-block .course-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 880px) {
+  .course-block {
+    padding: 14px;
+  }
+  .course-block .course-grid {
+    grid-template-columns: 1fr;
+  }
+  .courses-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .courses-controls .seg button,
+  .courses-controls .btn,
+  .studio-head .btn,
+  .studio-head .seg button {
+    min-height: 44px;
+  }
+  .studio-title {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .studio-title b {
+    white-space: normal;
+  }
+  .studio-head .spacer {
+    display: none;
+  }
+  .studio-next {
+    margin-left: auto;
+  }
+}

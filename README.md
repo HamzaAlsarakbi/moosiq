@@ -14,7 +14,7 @@ Interactive piano practice studio for iPad and desktop browsers. Play along with
 - **Practice history.** Tracks streaks, a 12-week daily practice heatmap, per-song mastery across hands and pedal, and session history.
 - **Invite-only multi-tenant server.** Passkey-only WebAuthn sign-in, single-use operator invites, per-user song libraries and sharing, and an operator panel showing users, uploaded songs, and live `statfs` volume usage.
 - **CLI, MCP server, and local MP3 transcription pipeline.** Pair the `moosiq` CLI once (`moosiq login`), register `moosiq mcp` in your editor or assistant, and run the local Python transcription skill (`skill/moosiq/`) using Demucs and Basic Pitch to convert MP3s into two-hand scores.
-- **Roadmap.** Interactive sheet music sight-reading courses (Phase 2) and Oud & Arabic maqam lessons with quarter-tone pitch detection (Phase 3).
+- **Structured piano and Arabic oud courses.** Four progressive two-hand piano courses (12 playable lessons from five-finger hand position through scales, arpeggios, inversions, voice leading, rhythm, and a 3/4 waltz etude) with live per-course mastery progress alongside Arabic oud and quarter-tone maqam lessons.
 
 ## Architecture
 

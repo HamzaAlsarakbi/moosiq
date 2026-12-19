@@ -12,7 +12,8 @@ import {
   Tuplet,
   Voice
 } from "vexflow";
-import { parseSpellingToVex, parseTimeSig } from "./music";
+import { KEY_ACCIDENTALS, parseSpellingToVex, parseTimeSig } from "./music.ts";
+export { parseSpellingToVex };
 import type { NoteEvent, SongPayload } from "./types";
 
 export interface VFMeasureBox {
@@ -46,6 +47,28 @@ export interface SheetRenderResult {
   endBar: number;
 }
 
+export function resolveKeyAccidental(vfKey: string, letter: string): string {
+  return KEY_ACCIDENTALS[vfKey]?.[letter.toLowerCase()] ?? "";
+}
+
+export function decomposeRestDurations(beats: number): string[] {
+  const out: string[] = [];
+  let rem = beats;
+  const units: [number, string][] = [
+    [2.0, "hr"],
+    [1.0, "qr"],
+    [0.5, "8r"],
+    [0.25, "16r"]
+  ];
+  for (const [val, dur] of units) {
+    while (rem >= val - 0.04) {
+      out.push(dur);
+      rem -= val;
+    }
+  }
+  return out;
+}
+
 function durToVex(beats: number, allowTriplets = true) {
   if (beats >= 3.85) return { d: "w", dots: 0, triplet: false };
   if (beats >= 2.35) return { d: "hd", dots: 1, triplet: false };
@@ -60,23 +83,11 @@ function durToVex(beats: number, allowTriplets = true) {
 
 function decomposeRests(beats: number, clef: "treble" | "bass"): StaveNote[] {
   const key = clef === "treble" ? "b/4" : "d/3";
-  const out: StaveNote[] = [];
-  let rem = beats;
-  const units: [number, string][] = [
-    [2.0, "hr"],
-    [1.0, "qr"],
-    [0.5, "8r"],
-    [0.25, "16r"]
-  ];
-  for (const [val, dur] of units) {
-    while (rem >= val - 0.04) {
-      const rn = new StaveNote({ clef, keys: [key], duration: dur });
-      rn.setStyle({ fillStyle: "rgba(244,239,230,0.48)", strokeStyle: "rgba(244,239,230,0.48)" });
-      out.push(rn);
-      rem -= val;
-    }
-  }
-  return out;
+  return decomposeRestDurations(beats).map((dur) => {
+    const rn = new StaveNote({ clef, keys: [key], duration: dur });
+    rn.setStyle({ fillStyle: "rgba(244,239,230,0.48)", strokeStyle: "rgba(244,239,230,0.48)" });
+    return rn;
+  });
 }
 
 interface BuiltNote {

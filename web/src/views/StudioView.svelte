@@ -33,6 +33,7 @@
     detectPianoNotesPolyphonic,
     PolyphonicMicTracker
   } from "../lib/pitch";
+  import { findPianoLesson, isPianoCourseSlug } from "../lib/courses";
   import {
     renderSheet,
     type VFMeasureBox,
@@ -46,14 +47,19 @@
   let {
     slug,
     initialView,
+    fromCourses = false,
     demo = false,
     onToast
   }: {
     slug: string;
     initialView?: StudioViewMode;
+    fromCourses?: boolean;
     demo?: boolean;
     onToast: (m: string) => void;
   } = $props();
+
+  const courseMatch = $derived(findPianoLesson(slug));
+  const showCourseNav = $derived(fromCourses || isPianoCourseSlug(slug));
 
   const PREFS_KEY = "moosiq:song-prefs:v1";
   interface SongPrefs {
@@ -1453,6 +1459,12 @@
       oudActiveHoldSeq = 0;
       stopAllAudio(instId);
       void setPlaying(false);
+      userPedalDown = false;
+      autoPedalDown = false;
+      pedalDownVisual = false;
+      pedalCueVisual = false;
+      waiting = [];
+      pressed = {};
       loadErr = "";
       oudPluckedPos = null;
       oudMicLabel = "";
@@ -1609,8 +1621,15 @@
     <div class="panel muted">Loading score...</div>
   {:else}
     <div class="studio-head">
-      <a class="btn sm quiet" href="#/">← Songs</a>
+      {#if showCourseNav}
+        <a class="btn sm quiet studio-nav-back" href="#/learn">← Courses</a>
+      {:else}
+        <a class="btn sm quiet studio-nav-back" href="#/">← Songs</a>
+      {/if}
       <div class="studio-title">
+        {#if courseMatch}
+          <span class="studio-course-chip">Course {courseMatch.course.num} · {courseMatch.lessonIndex + 1}/{courseMatch.course.lessons.length}</span>
+        {/if}
         <b>{song.title}</b>
         <small>{song.keySig}{song.timeSig ? ` · ${song.timeSig}` : ""} · {Math.round(song.bpm)} BPM</small>
       </div>
@@ -1636,6 +1655,15 @@
         <button type="button" class:on={mode === "train"} onclick={() => { mode = "train"; recomputeWaiting(); syncHud(); drawCanvas(); if (!isSheetHidden(view, isOud)) syncSheetLive(); }}>Train</button>
         <button type="button" class:on={mode === "listen"} onclick={() => { mode = "listen"; waiting = []; syncHud(); drawCanvas(); if (!isSheetHidden(view, isOud)) syncSheetLive(); }}>Listen</button>
       </div>
+      {#if showCourseNav && courseMatch?.nextLesson}
+        <a
+          class="btn sm studio-next"
+          href={`#/play/${courseMatch.nextLesson.slug}?view=${courseMatch.nextLesson.recommendedView}&from=courses`}
+          title={`Next: ${courseMatch.nextLesson.title}`}
+        >
+          Next lesson →
+        </a>
+      {/if}
     </div>
 
     <div class="studio-bar">

@@ -13,6 +13,18 @@ import rastDrill from "../../internal/builtin/songs/maqam-rast-drill.json";
 import sikahDrill from "../../internal/builtin/songs/maqam-sikah-drill.json";
 import hijazDrill from "../../internal/builtin/songs/maqam-hijaz-drill.json";
 import nahawandDrill from "../../internal/builtin/songs/maqam-nahawand-drill.json";
+import pianoFiveFingerC from "../../internal/builtin/songs/piano-five-finger-c.json";
+import pianoFingerIndependence from "../../internal/builtin/songs/piano-finger-independence.json";
+import pianoThumbUnderCrossing from "../../internal/builtin/songs/piano-thumb-under-crossing.json";
+import pianoCMajorScaleArp from "../../internal/builtin/songs/piano-c-major-scale-arp.json";
+import pianoGMajorScaleArp from "../../internal/builtin/songs/piano-g-major-scale-arp.json";
+import pianoADMinorScales from "../../internal/builtin/songs/piano-a-d-minor-scales.json";
+import pianoTriadsInversionsC from "../../internal/builtin/songs/piano-triads-inversions-c.json";
+import pianoVoiceLeadingCadences from "../../internal/builtin/songs/piano-voice-leading-cadences.json";
+import pianoBrokenChordAccomp from "../../internal/builtin/songs/piano-broken-chord-accompaniment.json";
+import pianoRhythmSubdivisions from "../../internal/builtin/songs/piano-rhythm-subdivisions.json";
+import pianoHandIndepOstinato from "../../internal/builtin/songs/piano-hand-independence-ostinato.json";
+import pianoTwoHandEtude from "../../internal/builtin/songs/piano-two-hand-coordination-etude.json";
 
 interface Env {
   ASSETS: { fetch(req: Request): Promise<Response> };
@@ -49,6 +61,18 @@ const RAW_SONGS: RawSong[] = [
   sikahDrill as RawSong,
   hijazDrill as RawSong,
   nahawandDrill as RawSong,
+  pianoFiveFingerC as RawSong,
+  pianoFingerIndependence as RawSong,
+  pianoThumbUnderCrossing as RawSong,
+  pianoCMajorScaleArp as RawSong,
+  pianoGMajorScaleArp as RawSong,
+  pianoADMinorScales as RawSong,
+  pianoTriadsInversionsC as RawSong,
+  pianoVoiceLeadingCadences as RawSong,
+  pianoBrokenChordAccomp as RawSong,
+  pianoRhythmSubdivisions as RawSong,
+  pianoHandIndepOstinato as RawSong,
+  pianoTwoHandEtude as RawSong,
 ];
 
 const BEST_ACC: Record<string, number> = {
@@ -67,6 +91,10 @@ const BEST_ACC: Record<string, number> = {
   "maqam-sikah-drill": 91,
   "maqam-hijaz-drill": 88,
   "maqam-nahawand-drill": 93,
+  "piano-five-finger-c": 94,
+  "piano-finger-independence": 86,
+  "piano-thumb-under-crossing": 72,
+  "piano-c-major-scale-arp": 64,
 };
 
 const SONG_BY_SLUG = new Map<string, RawSong>(RAW_SONGS.map((s) => [s.slug, s]));
@@ -135,8 +163,12 @@ function demoHistory() {
       { slug: "cornfield-chase", title: "Cornfield Chase (Interstellar)", rh: 96, lh: 91, both: 94, pedal: 90, topSpeed: 105 },
       { slug: "clair-de-lune", title: "Clair de Lune (Opening Phrase)", rh: 98, lh: 95, both: 96, pedal: 92, topSpeed: 100 },
       { slug: "nuvole-bianche", title: "Nuvole Bianche (Theme)", rh: 99, lh: 96, both: 97, pedal: 95, topSpeed: 110 },
+      { slug: "piano-five-finger-c", title: "C Position Five-Finger Patterns", rh: 96, lh: 92, both: 94, pedal: 0, topSpeed: 100 },
+      { slug: "piano-finger-independence", title: "Finger Independence & Control Drills", rh: 88, lh: 84, both: 86, pedal: 0, topSpeed: 100 },
     ],
     sessions: [
+      { id: 10, slug: "piano-finger-independence", song: "Finger Independence & Control Drills", mode: "Train", hand: "Both", pedal: false, speed: 100, acc: 86, notes_hit: 91, notes_total: 106, inst: "Concert Grand Piano", duration_sec: 190, created_at: day(0) },
+      { id: 9, slug: "piano-five-finger-c", song: "C Position Five-Finger Patterns", mode: "Train", hand: "Both", pedal: false, speed: 100, acc: 94, notes_hit: 56, notes_total: 60, inst: "Concert Grand Piano", duration_sec: 155, created_at: day(0) },
       { id: 8, slug: "bint-el-shalabiya", song: "Bint El Shalabiya", mode: "Train", hand: "Oud", pedal: false, speed: 100, acc: 92, notes_hit: 78, notes_total: 85, inst: "Arabic Oud (Studio Sampled)", duration_sec: 260, created_at: day(0) },
       { id: 7, slug: "al-rozana", song: "Al Rozana", mode: "Train", hand: "Oud", pedal: false, speed: 100, acc: 94, notes_hit: 47, notes_total: 50, inst: "Arabic Oud (Studio Sampled)", duration_sec: 210, created_at: day(0) },
       { id: 6, slug: "moonlight-sonata-1", song: "Moonlight Sonata (1st Movement)", mode: "Train", hand: "Both", pedal: true, speed: 95, acc: 89, notes_hit: 312, notes_total: 350, inst: "Concert Grand Piano", duration_sec: 480, created_at: day(1) },

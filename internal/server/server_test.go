@@ -814,3 +814,119 @@ func TestOudBuiltinsCustomUploadAndMasteryHistory(t *testing.T) {
 		t.Fatalf("expected al-rozana in mastery list, got %+v", h.Mastery)
 	}
 }
+
+func TestPianoCourseBuiltinsSeededAndPracticeUpdatesBestAcc(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	u, err := st.EnsureSystemUser("hamza", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := st.CreateDeviceToken(u.ID, "ipad")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expectedSlugs := []string{
+		"piano-five-finger-c",
+		"piano-finger-independence",
+		"piano-thumb-under-crossing",
+		"piano-c-major-scale-arp",
+		"piano-g-major-scale-arp",
+		"piano-a-d-minor-scales",
+		"piano-triads-inversions-c",
+		"piano-voice-leading-cadences",
+		"piano-broken-chord-accompaniment",
+		"piano-rhythm-subdivisions",
+		"piano-hand-independence-ostinato",
+		"piano-two-hand-coordination-etude",
+	}
+
+	// 1. All 12 piano course lessons are seeded and returned by GET /api/songs.
+	req := httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/songs, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var songs []store.SongSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &songs); err != nil {
+		t.Fatal(err)
+	}
+	bySlug := map[string]store.SongSummary{}
+	for _, s := range songs {
+		bySlug[s.Slug] = s
+	}
+	for _, slug := range expectedSlugs {
+		s, ok := bySlug[slug]
+		if !ok {
+			t.Fatalf("expected seeded piano course %s in /api/songs", slug)
+		}
+		if s.Instrument != "piano" || s.Folder != "Piano Courses" {
+			t.Fatalf("unexpected metadata for %s: instrument=%q folder=%q", slug, s.Instrument, s.Folder)
+		}
+		// Fetch full score via GET /api/songs/{slug}.
+		req = httptest.NewRequest(http.MethodGet, "/api/songs/"+slug, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on /api/songs/%s, got %d", slug, rec.Code)
+		}
+	}
+
+	// 2. Posting a practice session updates bestAcc in GET /api/songs and mastery in GET /api/history.
+	histBody := `{"slug":"piano-five-finger-c","song":"C Position Five-Finger Patterns","mode":"Train","hand":"Both","pedal":false,"speed":100,"acc":91,"notes_hit":58,"notes_total":64,"inst":"Concert Grand Piano","duration_sec":140}`
+	req = httptest.NewRequest(http.MethodPost, "/api/history", bytes.NewBufferString(histBody))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on practice log, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/songs after practice, got %d", rec.Code)
+	}
+	var updatedSongs []store.SongSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &updatedSongs); err != nil {
+		t.Fatal(err)
+	}
+	foundAcc := -1
+	for _, s := range updatedSongs {
+		if s.Slug == "piano-five-finger-c" {
+			foundAcc = s.BestAcc
+		}
+	}
+	if foundAcc != 91 {
+		t.Fatalf("expected piano-five-finger-c bestAcc == 91, got %d", foundAcc)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/history", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/history, got %d", rec.Code)
+	}
+	var h store.HistorySummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil {
+		t.Fatal(err)
+	}
+	foundMastery := false
+	for _, m := range h.Mastery {
+		if m.Slug == "piano-five-finger-c" {
+			foundMastery = true
+			if m.Both != 91 {
+				t.Fatalf("expected SongMastery.Both == 91 for piano-five-finger-c, got %+v", m)
+			}
+		}
+	}
+	if !foundMastery {
+		t.Fatalf("expected piano-five-finger-c in mastery list, got %+v", h.Mastery)
+	}
+}
