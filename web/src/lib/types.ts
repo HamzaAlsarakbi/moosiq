@@ -49,6 +49,7 @@ export interface NoteEvent {
   hand: "R" | "L";
   vel: number;
   sp: string;
+  course?: number;
   hit: boolean;
   played: boolean;
 }
@@ -62,6 +63,8 @@ export interface SongPayload {
   source: string;
   keySig: string;
   vfKey?: string;
+  timeSig?: string;
+  maqam?: string;
   bpm: number;
   tempoMap?: [number, number][];
   dynamics?: DynamicMark[];
@@ -94,6 +97,7 @@ export interface SongMastery {
   lh: number;
   both: number;
   pedal: number;
+  oud?: number;
   topSpeed: number;
 }
 

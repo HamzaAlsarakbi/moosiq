@@ -12,6 +12,7 @@ import {
   Tuplet,
   Voice
 } from "vexflow";
+import { parseTimeSig } from "./oud";
 import type { NoteEvent, SongPayload } from "./types";
 
 export interface VFMeasureBox {
@@ -26,9 +27,19 @@ export interface VFNoteRef {
   ids: number[];
 }
 
+export interface VFNotePosition {
+  id: number;
+  start: number;
+  end: number;
+  xCenter: number;
+  barEndX: number;
+}
+
 export interface SheetRenderResult {
   measures: VFMeasureBox[];
   noteEls: VFNoteRef[];
+  notePositions: VFNotePosition[];
+  svgWidth: number;
   page: number;
   totalPages: number;
   startBar: number;
@@ -41,22 +52,30 @@ const KEY_SHARPS: Record<string, Set<string>> = {
   C: new Set()
 };
 
-function parseSpellingToVex(sp: string, midi: number, vfKey: string, barAcc: Map<string, string>) {
+function parseSpellingToVex(
+  sp: string,
+  midi: number,
+  vfKey: string,
+  barAcc: Map<string, string>,
+  octaveShift = 0
+) {
   let letter: string;
   let acc: string;
-  let oct: string;
-  const m = sp ? /^([A-Ga-g])(#{1,2}|b{1,2})?(\d)$/.exec(sp) : null;
+  let octNum: number;
+  const m = sp ? /^([A-Ga-g])(#{1,2}|b{1,2}|db|\+\+|d|\+)?(\d)$/.exec(sp) : null;
   if (m) {
     letter = m[1].toLowerCase();
     acc = m[2] || "";
-    oct = m[3];
+    octNum = Number(m[3]) + octaveShift;
   } else {
     const names = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
-    const nm = names[midi % 12];
+    const rounded = Math.round(midi);
+    const nm = names[((rounded % 12) + 12) % 12];
     letter = nm[0];
     acc = nm.length > 1 ? nm.slice(1) : "";
-    oct = String(Math.floor(midi / 12) - 1);
+    octNum = Math.floor(rounded / 12) - 1 + octaveShift;
   }
+  const oct = String(octNum);
   const keySet = KEY_SHARPS[vfKey] || new Set<string>();
   const defaultAcc = keySet.has(letter) ? "#" : "";
   const slot = letter + oct;
@@ -66,18 +85,22 @@ function parseSpellingToVex(sp: string, midi: number, vfKey: string, barAcc: Map
     drawAcc = acc === "" ? "n" : acc;
     barAcc.set(slot, acc);
   }
-  return { key: `${letter}${acc}/${oct}`, drawAcc };
+  // VexFlow 4 StaveNote rejects microtonal tokens inside key strings (e.g. "ed/4").
+  // Pass clean "${letter}/${oct}" for microtonals and attach Accidental(drawAcc) explicitly.
+  const isMicrotonal = acc === "d" || acc === "+" || acc === "db" || acc === "++";
+  const key = isMicrotonal ? `${letter}/${oct}` : `${letter}${acc}/${oct}`;
+  return { key, drawAcc };
 }
 
-function durToVex(beats: number) {
+function durToVex(beats: number, allowTriplets = true) {
   if (beats >= 3.85) return { d: "w", dots: 0, triplet: false };
-  if (beats >= 2.85) return { d: "hd", dots: 1, triplet: false };
+  if (beats >= 2.35) return { d: "hd", dots: 1, triplet: false };
   if (beats >= 1.85) return { d: "h", dots: 0, triplet: false };
   if (beats >= 1.38) return { d: "qd", dots: 1, triplet: false };
   if (beats >= 0.88) return { d: "q", dots: 0, triplet: false };
   if (beats >= 0.65) return { d: "8d", dots: 1, triplet: false };
   if (beats >= 0.42) return { d: "8", dots: 0, triplet: false };
-  if (beats >= 0.28) return { d: "8", dots: 0, triplet: true };
+  if (allowTriplets && beats >= 0.28) return { d: "8", dots: 0, triplet: true };
   return { d: "16", dots: 0, triplet: false };
 }
 
@@ -87,9 +110,16 @@ interface BuiltNote {
   meta: { hand: "R" | "L"; ids: number[] } | null;
 }
 
-function buildBarNotes(song: SongPayload, barIdx: number, hand: "R" | "L", clef: "treble" | "bass", handFilter: string): BuiltNote[] {
-  const b0 = barIdx * 4;
-  const b1 = b0 + 4;
+function buildBarNotes(
+  song: SongPayload,
+  barIdx: number,
+  hand: "R" | "L",
+  clef: "treble" | "bass",
+  handFilter: string,
+  beatsPerBar: number
+): BuiltNote[] {
+  const b0 = barIdx * beatsPerBar;
+  const b1 = b0 + beatsPerBar;
   const barNotes = song.notes.filter((n) => n.hand === hand && n.start >= b0 - 0.005 && n.start < b1 - 0.005);
   const groups = new Map<number, NoteEvent[]>();
   for (const n of barNotes) {
@@ -114,12 +144,12 @@ function buildBarNotes(song: SongPayload, barIdx: number, hand: "R" | "L", clef:
     const step = nextOnset - onset;
     const minDur = Math.min(...list.map((x) => x.dur));
     const slotBeats = step < 0.27 ? step : Math.min(step, Math.max(minDur, step));
-    const { d, dots, triplet } = durToVex(slotBeats);
+    const { d, dots, triplet } = durToVex(slotBeats, true);
 
     const seen = new Set<string>();
     const uniqKeys: { key: string; drawAcc: string | null }[] = [];
     for (const x of list) {
-      const v = parseSpellingToVex(x.sp, x.midi, song.vfKey || "", barAcc);
+      const v = parseSpellingToVex(x.sp, x.midi, song.vfKey || "", barAcc, 0);
       if (!seen.has(v.key)) {
         seen.add(v.key);
         uniqKeys.push(v);
@@ -171,6 +201,168 @@ function buildBeamsAndTuplets(pack: BuiltNote[], beamColor: string) {
   return { beams, tuplets };
 }
 
+function renderOudSheet(
+  host: HTMLElement,
+  song: SongPayload,
+  opts: {
+    page: number;
+    compact: boolean;
+    showChords: boolean;
+    loopOn: boolean;
+    loopA: number;
+    loopB: number;
+  }
+): SheetRenderResult {
+  host.querySelectorAll("svg").forEach((el) => el.remove());
+
+  const ts = parseTimeSig(song.timeSig);
+  const barsPerPage = 4;
+  const totalPages = Math.max(1, Math.ceil(song.bars / barsPerPage));
+  const page = Math.max(0, Math.min(totalPages - 1, opts.page));
+  const startBar = page * barsPerPage;
+  const endBar = Math.min(song.bars, startBar + barsPerPage);
+  const count = endBar - startBar;
+
+  const is10_8 = song.timeSig === "10/8";
+  const firstW = is10_8 ? 355 : 300;
+  const barW = is10_8 ? 292 : 246;
+  const padX = 18;
+  const totalW = padX * 2 + firstW + Math.max(0, count - 1) * barW;
+  const totalH = opts.compact ? 148 : 176;
+  const staveY = opts.compact ? 36 : 46;
+
+  const renderer = new Renderer(host as HTMLDivElement, Renderer.Backends.SVG);
+  renderer.resize(totalW, totalH);
+  const ctx = renderer.getContext();
+  ctx.setStrokeStyle("rgba(244,239,230,0.44)");
+  ctx.setFillStyle("#f4efe6");
+  const svgEl = host.querySelector("svg")!;
+  svgEl.setAttribute("viewBox", `0 0 ${totalW} ${totalH}`);
+
+  const measures: VFMeasureBox[] = [];
+  const noteEls: VFNoteRef[] = [];
+  const notePositions: VFNotePosition[] = [];
+
+  let x = padX;
+  for (let idx = 0; idx < count; idx++) {
+    const b = startBar + idx;
+    const w = idx === 0 ? firstW : barW;
+    const stave = new Stave(x, staveY, w);
+    if (idx === 0) {
+      stave.addClef("treble", "default", "8vb");
+      if (b === 0) {
+        stave.addTimeSignature(ts.vexTimeSig);
+      }
+    }
+    if (b === song.bars - 1) {
+      stave.setEndBarType(BarlineType.END);
+    }
+    stave.setContext(ctx).draw();
+
+    const noteStartX = stave.getNoteStartX();
+    const barRightX = x + w - 12;
+    const barInnerW = Math.max(90, barRightX - noteStartX);
+    measures.push({ bar: b + 1, x: noteStartX, w: barInnerW });
+
+    const b0 = b * ts.beatsPerBar;
+    const b1 = b0 + ts.beatsPerBar;
+    const barNotes = song.notes
+      .filter((n) => n.start >= b0 - 0.005 && n.start < b1 - 0.005)
+      .sort((a, c) => a.start - c.start);
+
+    const barAcc = new Map<string, string>();
+    const vfNotes: StaveNote[] = [];
+    const metas: NoteEvent[] = [];
+
+    for (const n of barNotes) {
+      const parsed = parseSpellingToVex(n.sp, n.midi, "", barAcc, 1);
+      const { d, dots } = durToVex(n.dur, false);
+      const sn = new StaveNote({ clef: "treble", keys: [parsed.key], duration: d, auto_stem: true });
+      if (parsed.drawAcc) sn.addModifier(new Accidental(parsed.drawAcc), 0);
+      if (dots > 0) Dot.buildAndAttach([sn], { all: true });
+      sn.setStyle({ fillStyle: "#d6f2ea", strokeStyle: "#d6f2ea" });
+      vfNotes.push(sn);
+      metas.push(n);
+    }
+
+    // Draw phrase labels as SVG text above the stave so VexFlow never widens note boxes across barlines.
+    if (opts.showChords && song.chords?.length) {
+      const ch = song.chords.find((c) => Math.abs(c.beat - b0) < 0.05);
+      if (ch) {
+        const lblEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        lblEl.setAttribute("x", String(noteStartX));
+        lblEl.setAttribute("y", String(staveY - 12));
+        lblEl.setAttribute("fill", "#eab464");
+        lblEl.setAttribute("font-size", "11");
+        lblEl.setAttribute("font-weight", "600");
+        lblEl.setAttribute("font-family", "Plus Jakarta Sans, sans-serif");
+        lblEl.textContent = ch.label;
+        svgEl.appendChild(lblEl);
+      }
+    }
+
+    if (vfNotes.length) {
+      const voice = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(vfNotes);
+      // Generate beams before voice.draw so VexFlow suppresses individual flags on beamed 8th/16th notes.
+      let beams: Beam[] = [];
+      try {
+        beams = Beam.generateBeams(vfNotes);
+        beams.forEach((bm) => bm.setStyle({ fillStyle: "#d6f2ea", strokeStyle: "#d6f2ea" }));
+      } catch {
+        beams = [];
+      }
+      new Formatter().joinVoices([voice]).format([voice], barInnerW);
+      voice.draw(ctx, stave);
+      beams.forEach((bm) => bm.setContext(ctx).draw());
+
+      vfNotes.forEach((vn, i) => {
+        const meta = metas[i];
+        const el = vn.getSVGElement();
+        if (el) noteEls.push({ el, hand: "R", ids: [meta.id] });
+        const headX = vn.getAbsoluteX() + (typeof vn.getGlyphWidth === "function" ? vn.getGlyphWidth() * 0.5 : 5);
+        notePositions.push({
+          id: meta.id,
+          start: meta.start,
+          end: meta.start + meta.dur,
+          xCenter: headX,
+          barEndX: barRightX
+        });
+      });
+    } else {
+      const rest = new StaveNote({ clef: "treble", keys: ["b/4"], duration: "wr" });
+      rest.setStyle({ fillStyle: "rgba(189,181,167,0.45)", strokeStyle: "rgba(189,181,167,0.45)" });
+      const voice = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables([rest]);
+      new Formatter().joinVoices([voice]).format([voice], barInnerW);
+      voice.draw(ctx, stave);
+    }
+
+    const numEl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    numEl.setAttribute("x", String(x + 6));
+    numEl.setAttribute("y", String(staveY - 12));
+    numEl.setAttribute("fill", "#857e72");
+    numEl.setAttribute("font-size", "10");
+    numEl.setAttribute("font-family", "JetBrains Mono, monospace");
+    numEl.textContent = String(b + 1);
+    svgEl.appendChild(numEl);
+
+    if (opts.loopOn && b + 1 >= opts.loopA && b + 1 <= opts.loopB) {
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", String(x));
+      rect.setAttribute("y", String(staveY - 4));
+      rect.setAttribute("width", String(w));
+      rect.setAttribute("height", String(totalH - staveY - 12));
+      rect.setAttribute("fill", "rgba(217,155,78,0.06)");
+      rect.setAttribute("stroke", "rgba(217,155,78,0.3)");
+      rect.setAttribute("stroke-dasharray", "4 3");
+      svgEl.insertBefore(rect, svgEl.firstChild);
+    }
+
+    x += w;
+  }
+
+  return { measures, noteEls, notePositions, svgWidth: totalW, page, totalPages, startBar, endBar };
+}
+
 export function renderSheet(
   host: HTMLElement,
   song: SongPayload,
@@ -185,9 +377,15 @@ export function renderSheet(
     loopB: number;
   }
 ): SheetRenderResult {
+  if (song.instrument === "oud") {
+    return renderOudSheet(host, song, opts);
+  }
+
   // Remove previous SVGs while preserving the cursor element if present
   host.querySelectorAll("svg").forEach((el) => el.remove());
 
+  const ts = parseTimeSig(song.timeSig);
+  const beatsPerBar = ts.beatsPerBar;
   const paged = song.bars > 8;
   const barsPerPage = paged ? 4 : song.bars;
   const totalPages = Math.max(1, Math.ceil(song.bars / barsPerPage));
@@ -228,8 +426,8 @@ export function renderSheet(
         bass.addKeySignature(song.vfKey);
       }
       if (b === 0) {
-        treble.addTimeSignature("4/4");
-        bass.addTimeSignature("4/4");
+        treble.addTimeSignature(ts.vexTimeSig);
+        bass.addTimeSignature(ts.vexTimeSig);
       }
     }
     if (b === song.bars - 1) {
@@ -252,11 +450,11 @@ export function renderSheet(
     const barInnerW = Math.max(80, x + w - noteStartX - 12);
     measures.push({ bar: b + 1, x: noteStartX, w: barInnerW });
 
-    const rhPack = buildBarNotes(song, b, "R", "treble", opts.handFilter);
-    const lhPack = buildBarNotes(song, b, "L", "bass", opts.handFilter);
+    const rhPack = buildBarNotes(song, b, "R", "treble", opts.handFilter, beatsPerBar);
+    const lhPack = buildBarNotes(song, b, "L", "bass", opts.handFilter, beatsPerBar);
 
     if (opts.showChords) {
-      const ch = song.chords.find((c) => c.beat === b * 4);
+      const ch = song.chords.find((c) => c.beat === b * beatsPerBar);
       if (ch && rhPack[0]) {
         const ann = new Annotation(ch.label)
           .setFont("Plus Jakarta Sans", 11.5, "600")
@@ -265,8 +463,8 @@ export function renderSheet(
       }
     }
 
-    const vR = new Voice({ num_beats: 4, beat_value: 4 }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
-    const vL = new Voice({ num_beats: 4, beat_value: 4 }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
+    const vR = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
+    const vL = new Voice({ num_beats: ts.num, beat_value: ts.den }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
     const btR = buildBeamsAndTuplets(rhPack, "#d6f2ea");
     const btL = buildBeamsAndTuplets(lhPack, "#f5d7c6");
 
@@ -280,11 +478,11 @@ export function renderSheet(
 
     // Engraved dynamic markings between staves
     if (song.dynamics?.length) {
-      const b0 = b * 4;
-      const b1 = b0 + 4;
+      const b0 = b * beatsPerBar;
+      const b1 = b0 + beatsPerBar;
       const midY = (trebleY + 86 + bassY) / 2;
       for (const d of song.dynamics.filter((d) => d.beat >= b0 - 0.05 && d.beat < b1 - 0.05)) {
-        const dx = noteStartX + ((d.beat - b0) / 4) * barInnerW;
+        const dx = noteStartX + ((d.beat - b0) / beatsPerBar) * barInnerW;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "text");
         el.setAttribute("x", String(dx));
         el.setAttribute("y", String(midY));
@@ -300,12 +498,12 @@ export function renderSheet(
 
     // Measure-accurate sustain pedal markings
     if (opts.showPedal && song.pedals?.length) {
-      const b0 = b * 4;
-      const b1 = b0 + 4;
+      const b0 = b * beatsPerBar;
+      const b1 = b0 + beatsPerBar;
       const py = bassY + (opts.compact ? 98 : 108);
       for (const p of song.pedals.filter((p) => p.end > b0 && p.start < b1)) {
-        const sFrac = Math.max(0, (p.start - b0) / 4);
-        const eFrac = Math.min(1, (p.end - b0) / 4);
+        const sFrac = Math.max(0, (p.start - b0) / beatsPerBar);
+        const eFrac = Math.min(1, (p.end - b0) / beatsPerBar);
         const px1 = noteStartX + sFrac * barInnerW;
         const px2 = noteStartX + eFrac * barInnerW;
         if (px2 - px1 < 18) continue;
@@ -371,5 +569,5 @@ export function renderSheet(
     if (song.chords.some((c) => c.label === t.textContent?.trim())) t.setAttribute("fill", "#eab464");
   });
 
-  return { measures, noteEls, page, totalPages, startBar, endBar };
+  return { measures, noteEls, notePositions: [], svgWidth: totalW, page, totalPages, startBar, endBar };
 }

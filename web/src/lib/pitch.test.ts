@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { detectPianoNotesPolyphonic, PolyphonicMicTracker } from "./pitch.ts";
+import { detectOudNotesQuarterTone, detectPianoNotesPolyphonic, PolyphonicMicTracker } from "./pitch.ts";
 
 const SAMPLE_RATE = 48000;
 const FFT_SIZE = 8192;
@@ -215,4 +215,90 @@ test("PolyphonicMicTracker filters 1-frame spikes and triggers simultaneous chor
   assert.deepEqual(tracker.update([{ midi: 60, score: 0.4, velocity: 70, centsOffset: 2 }], 220).onsets, []);
   out = tracker.update([{ midi: 60, score: 0.95, velocity: 92, centsOffset: 2.5 }], 320);
   assert.deepEqual(out.onsets.map((n) => n.midi), [60]);
+});
+
+function synthOud(
+  notes: { midi: number; amp?: number; centsOffset?: number }[],
+  noiseAmp = 0.002
+): Float32Array {
+  const buf = new Float32Array(FFT_SIZE);
+  const harmProfile = [1.0, 0.72, 0.44, 0.28, 0.16, 0.09];
+  for (const note of notes) {
+    const amp = note.amp ?? 0.25;
+    const cents = note.centsOffset ?? 0;
+    const f0 = 440 * Math.pow(2, (note.midi - 69 + cents / 100) / 12);
+    const B = 0.00004;
+    const f0Scale = note.midi < 40 ? 0.65 : 1.0;
+    for (let h = 1; h <= harmProfile.length; h++) {
+      const fh = f0 * h * Math.sqrt(1 + B * h * h);
+      if (fh > SAMPLE_RATE / 2 - 200) break;
+      const ha = amp * harmProfile[h - 1] * (h === 1 ? f0Scale : 1);
+      const phase = (note.midi * 0.9 + h * 1.3) % (2 * Math.PI);
+      for (let i = 0; i < FFT_SIZE; i++) {
+        buf[i] += ha * Math.sin(2 * Math.PI * fh * (i / SAMPLE_RATE) + phase);
+      }
+    }
+  }
+  let seed = 2025;
+  for (let i = 0; i < FFT_SIZE; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    buf[i] += ((seed / 0xffffffff) * 2 - 1) * noiseAmp;
+  }
+  return buf;
+}
+
+test("detectOudNotesQuarterTone detects exact quarter-tone pitches without bleeding into adjacent semitones", () => {
+  const quarterMidis = [51.5, 58.5, 63.5, 66.5];
+  for (const m of quarterMidis) {
+    for (const cents of [-8, 0, 8]) {
+      const { freqDb, rms } = computeFreqDb(synthOud([{ midi: m, centsOffset: cents }]));
+      const res = detectOudNotesQuarterTone(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 36, 72, 2);
+      const midis = res.map((n) => n.midi);
+      assert.equal(midis[0], m, `Expected quarter-tone ${m} (${cents}c), got ${JSON.stringify(midis)}`);
+      assert.ok(!midis.includes(m - 0.5), `Must not bleed to lower semitone ${m - 0.5}: ${JSON.stringify(midis)}`);
+      assert.ok(!midis.includes(m + 0.5), `Must not bleed to upper semitone ${m + 0.5}: ${JSON.stringify(midis)}`);
+    }
+  }
+});
+
+test("detectOudNotesQuarterTone detects all 6 open Arabic oud strings including low C2", () => {
+  for (const openMidi of [36, 41, 45, 50, 55, 60]) {
+    const { freqDb, rms } = computeFreqDb(synthOud([{ midi: openMidi }]));
+    const res = detectOudNotesQuarterTone(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 36, 72, 2);
+    assert.equal(res[0]?.midi, openMidi, `Expected open oud string ${openMidi}, got ${JSON.stringify(res.map((n) => n.midi))}`);
+  }
+});
+
+test("detectOudNotesQuarterTone rejects gliding voice and broadband risha knocks", () => {
+  const knock = computeFreqDb(addKeyThump(new Float32Array(FFT_SIZE), 0.85));
+  assert.deepEqual(detectOudNotesQuarterTone(knock.freqDb, knock.rms, SAMPLE_RATE, FFT_SIZE, 36, 72, 2), []);
+
+  const tracker = new PolyphonicMicTracker({ minMidi: 36, maxMidi: 72, confirmFrames: 2, retriggerMs: 130, maxDriftCents: 14 });
+  const fired: number[] = [];
+  for (let f = 0; f < 15; f++) {
+    const { freqDb, rms } = computeFreqDb(synthVoiceFrame(f, 0.35));
+    const det = detectOudNotesQuarterTone(freqDb, rms, SAMPLE_RATE, FFT_SIZE, 36, 72, 2);
+    const { onsets } = tracker.update(det, 1000 + f * 16);
+    for (const o of onsets) fired.push(o.midi);
+  }
+  assert.deepEqual(fired, [], `Gliding voice falsely triggered oud notes: ${JSON.stringify(fired)}`);
+});
+
+test("PolyphonicMicTracker tracks fractional quarter-tone MIDI onset, hold, and release", () => {
+  const tracker = new PolyphonicMicTracker({ minMidi: 36, maxMidi: 72, confirmFrames: 2, retriggerMs: 130, maxDriftCents: 14 });
+  assert.deepEqual(tracker.update([{ midi: 51.5, score: 0.9, velocity: 88, centsOffset: -2 }], 100).onsets, []);
+  const out = tracker.update([{ midi: 51.5, score: 0.92, velocity: 90, centsOffset: -1.5 }], 116);
+  assert.deepEqual(out.onsets.map((n) => n.midi), [51.5]);
+  assert.ok(out.held.includes(51.5));
+
+  // Hold while present
+  const hold = tracker.update([{ midi: 51.5, score: 0.85, velocity: 85, centsOffset: -1 }], 160);
+  assert.deepEqual(hold.onsets, []);
+  assert.ok(hold.held.includes(51.5));
+
+  // Release after silence frames
+  tracker.update([], 180);
+  tracker.update([], 200);
+  const rel = tracker.update([], 220);
+  assert.ok(!rel.held.includes(51.5));
 });

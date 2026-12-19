@@ -2,6 +2,16 @@ import moonlight from "../../internal/builtin/songs/moonlight-1.json";
 import cornfield from "../../internal/builtin/songs/cornfield-chase.json";
 import clair from "../../internal/builtin/songs/clair-de-lune.json";
 import nuvole from "../../internal/builtin/songs/nuvole-bianche.json";
+import alRozana from "../../internal/builtin/songs/al-rozana.json";
+import bintElShalabiya from "../../internal/builtin/songs/bint-el-shalabiya.json";
+import fogElNakhel from "../../internal/builtin/songs/fog-el-nakhel.json";
+import lammaBada from "../../internal/builtin/songs/lamma-bada-yatathanna.json";
+import longaFarahfaza from "../../internal/builtin/songs/longa-farahfaza.json";
+import bayatiDrill from "../../internal/builtin/songs/maqam-bayati-drill.json";
+import rastDrill from "../../internal/builtin/songs/maqam-rast-drill.json";
+import sikahDrill from "../../internal/builtin/songs/maqam-sikah-drill.json";
+import hijazDrill from "../../internal/builtin/songs/maqam-hijaz-drill.json";
+import nahawandDrill from "../../internal/builtin/songs/maqam-nahawand-drill.json";
 
 interface Env {
   ASSETS: { fetch(req: Request): Promise<Response> };
@@ -27,6 +37,16 @@ const RAW_SONGS: RawSong[] = [
   cornfield as RawSong,
   clair as RawSong,
   nuvole as RawSong,
+  alRozana as RawSong,
+  bintElShalabiya as RawSong,
+  fogElNakhel as RawSong,
+  lammaBada as RawSong,
+  longaFarahfaza as RawSong,
+  bayatiDrill as RawSong,
+  rastDrill as RawSong,
+  sikahDrill as RawSong,
+  hijazDrill as RawSong,
+  nahawandDrill as RawSong,
 ];
 
 const BEST_ACC: Record<string, number> = {
@@ -34,6 +54,16 @@ const BEST_ACC: Record<string, number> = {
   "cornfield-chase": 94,
   "clair-de-lune": 96,
   "nuvole-bianche": 97,
+  "al-rozana": 94,
+  "bint-el-shalabiya": 92,
+  "fog-el-nakhel": 88,
+  "lamma-bada-yatathanna": 86,
+  "longa-farahfaza": 82,
+  "maqam-bayati-drill": 96,
+  "maqam-rast-drill": 90,
+  "maqam-sikah-drill": 91,
+  "maqam-hijaz-drill": 88,
+  "maqam-nahawand-drill": 93,
 };
 
 const SONG_BY_SLUG = new Map<string, RawSong>(RAW_SONGS.map((s) => [s.slug, s]));
@@ -93,17 +123,23 @@ function demoHistory() {
     total_min: 412,
     heatmap: buildHeatmap(),
     mastery: [
+      { slug: "al-rozana", title: "Al Rozana", rh: 0, lh: 0, both: 0, pedal: 0, oud: 94, topSpeed: 100 },
+      { slug: "bint-el-shalabiya", title: "Bint El Shalabiya", rh: 0, lh: 0, both: 0, pedal: 0, oud: 92, topSpeed: 100 },
+      { slug: "fog-el-nakhel", title: "Fog El Nakhel", rh: 0, lh: 0, both: 0, pedal: 0, oud: 88, topSpeed: 100 },
+      { slug: "lamma-bada-yatathanna", title: "Lamma Bada Yatathanna", rh: 0, lh: 0, both: 0, pedal: 0, oud: 86, topSpeed: 85 },
       { slug: "moonlight-sonata-1", title: "Moonlight Sonata (1st Movement)", rh: 91, lh: 88, both: 86, pedal: 84, topSpeed: 100 },
       { slug: "cornfield-chase", title: "Cornfield Chase (Interstellar)", rh: 96, lh: 91, both: 94, pedal: 90, topSpeed: 105 },
       { slug: "clair-de-lune", title: "Clair de Lune (Opening Phrase)", rh: 98, lh: 95, both: 96, pedal: 92, topSpeed: 100 },
       { slug: "nuvole-bianche", title: "Nuvole Bianche (Theme)", rh: 99, lh: 96, both: 97, pedal: 95, topSpeed: 110 },
     ],
     sessions: [
-      { id: 6, slug: "moonlight-sonata-1", song: "Moonlight Sonata (1st Movement)", mode: "Train", hand: "Both", pedal: true, speed: 95, acc: 89, notes_hit: 312, notes_total: 350, inst: "Concert Grand Piano", duration_sec: 480, created_at: day(0) },
+      { id: 8, slug: "bint-el-shalabiya", song: "Bint El Shalabiya", mode: "Train", hand: "Oud", pedal: false, speed: 100, acc: 92, notes_hit: 78, notes_total: 85, inst: "Arabic Oud (Studio Sampled)", duration_sec: 260, created_at: day(0) },
+      { id: 7, slug: "al-rozana", song: "Al Rozana", mode: "Train", hand: "Oud", pedal: false, speed: 100, acc: 94, notes_hit: 47, notes_total: 50, inst: "Arabic Oud (Studio Sampled)", duration_sec: 210, created_at: day(0) },
+      { id: 6, slug: "moonlight-sonata-1", song: "Moonlight Sonata (1st Movement)", mode: "Train", hand: "Both", pedal: true, speed: 95, acc: 89, notes_hit: 312, notes_total: 350, inst: "Concert Grand Piano", duration_sec: 480, created_at: day(1) },
       { id: 5, slug: "cornfield-chase", song: "Cornfield Chase (Interstellar)", mode: "Train", hand: "Both", pedal: true, speed: 100, acc: 94, notes_hit: 118, notes_total: 126, inst: "Cathedral Pipe Organ", duration_sec: 320, created_at: day(1) },
       { id: 4, slug: "clair-de-lune", song: "Clair de Lune (Opening Phrase)", mode: "Train", hand: "Right", pedal: true, speed: 90, acc: 96, notes_hit: 60, notes_total: 62, inst: "Concert Grand Piano", duration_sec: 270, created_at: day(2) },
       { id: 3, slug: "nuvole-bianche", song: "Nuvole Bianche (Theme)", mode: "Train", hand: "Both", pedal: true, speed: 105, acc: 97, notes_hit: 85, notes_total: 88, inst: "Electric Piano (Rhodes)", duration_sec: 360, created_at: day(3) },
-      { id: 2, slug: "moonlight-sonata-1", song: "Moonlight Sonata (1st Movement)", mode: "Train", hand: "Left", pedal: true, speed: 85, acc: 86, notes_hit: 140, notes_total: 162, inst: "Concert Grand Piano", duration_sec: 410, created_at: day(4) },
+      { id: 2, slug: "lamma-bada-yatathanna", song: "Lamma Bada Yatathanna", mode: "Train", hand: "Oud", pedal: false, speed: 85, acc: 86, notes_hit: 92, notes_total: 107, inst: "Arabic Oud (Studio Sampled)", duration_sec: 340, created_at: day(4) },
       { id: 1, slug: "cornfield-chase", song: "Cornfield Chase (Interstellar)", mode: "Listen", hand: "Both", pedal: true, speed: 100, acc: 92, notes_hit: 116, notes_total: 126, inst: "Concert Grand Piano", duration_sec: 240, created_at: day(5) },
     ],
   };

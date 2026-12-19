@@ -340,6 +340,204 @@ export function detectPianoNotesPolyphonic(
 }
 
 /**
+ * Detect up to `maxPolyphony` Arabic oud notes on a 24-TET quarter-tone grid (0.5-semitone steps).
+ * Enforces MAX_CENTS = 24 (< 25c half-quarter-tone midpoint) so adjacent quarter-tones never bleed
+ * into semitone neighbors.
+ */
+export function detectOudNotesQuarterTone(
+  freqDb: Float32Array,
+  rms: number,
+  sampleRate: number,
+  fftSize: number,
+  minMidi = 36,
+  maxMidi = 72,
+  maxPolyphony = 2,
+  expectedMidis?: ReadonlySet<number>
+): DetectedNote[] {
+  if (rms < 0.01) return [];
+
+  const { peaks, noiseFloor, maxAmp } = extractSpectralPeaks(freqDb, sampleRate, fftSize, 55, 4200);
+  if (!peaks.length || maxAmp < 1.2e-4) return [];
+
+  const residual = new Float32Array(peaks.length);
+  for (let i = 0; i < peaks.length; i++) residual[i] = peaks[i].amp;
+
+  const detected: DetectedNote[] = [];
+  const pickedSet = new Set<number>();
+  const baseFloor = Math.max(noiseFloor * 2.6, maxAmp * 0.032);
+
+  // Tight quarter-tone matching window (adjacent 24-TET steps are 50c apart)
+  const SIGMA_CENTS = 12;
+  const MAX_CENTS = 24;
+  const OUD_B = 0.00004;
+  const OUD_H_WEIGHTS = [1.0, 0.84, 0.62, 0.42, 0.28, 0.16];
+  const OUD_SUBTRACT = [1.0, 0.95, 0.72, 0.48, 0.3, 0.18];
+
+  const scoreQuarterMidi = (midi: number) => {
+    const f0 = midiToHz(midi);
+    const numH = f0 < 160 ? 6 : f0 < 360 ? 5 : 4;
+
+    let score = 0;
+    let matchedHarmonics = 0;
+    let fundAmp = 0;
+    let fundSharp = 0;
+    let centsWeightedSum = 0;
+    let centsWeightTotal = 0;
+    let maxSharpMatched = 0;
+    const bestMatches: { idx: number; h: number }[] = [];
+
+    for (let h = 1; h <= numH; h++) {
+      const targetHz = f0 * h * Math.sqrt(1 + OUD_B * h * h);
+      if (targetHz > 4150) break;
+
+      const loHz = targetHz * 0.985;
+      const hiHz = targetHz * 1.015;
+      let lo = 0;
+      let hi = peaks.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (peaks[mid].freq < loHz) lo = mid + 1;
+        else hi = mid;
+      }
+
+      let bestIdx = -1;
+      let bestWeightedAmp = 0;
+      let bestSignedCents = 0;
+
+      for (let i = lo; i < peaks.length && peaks[i].freq <= hiHz; i++) {
+        const amp = residual[i];
+        if (amp <= baseFloor * 0.5) continue;
+        const signedCents = 1200 * Math.log2(peaks[i].freq / targetHz);
+        const absCents = Math.abs(signedCents);
+        if (absCents > MAX_CENTS) continue;
+        const g = Math.exp(-0.5 * (absCents / SIGMA_CENTS) * (absCents / SIGMA_CENTS));
+        const wAmp = amp * g;
+        if (wAmp > bestWeightedAmp) {
+          bestWeightedAmp = wAmp;
+          bestIdx = i;
+          bestSignedCents = signedCents;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        const hw = OUD_H_WEIGHTS[h - 1] ?? 0.14;
+        score += bestWeightedAmp * hw;
+        matchedHarmonics++;
+        const sh = peaks[bestIdx].sharp3Db;
+        if (sh > maxSharpMatched) maxSharpMatched = sh;
+        if (h === 1) {
+          fundAmp = residual[bestIdx];
+          fundSharp = sh;
+        }
+        if (h <= 4) {
+          centsWeightedSum += bestSignedCents * bestWeightedAmp;
+          centsWeightTotal += bestWeightedAmp;
+        }
+        bestMatches.push({ idx: bestIdx, h });
+      }
+    }
+
+    if (midi < 42) {
+      if (fundAmp <= baseFloor * 0.5 || matchedHarmonics < 3 || fundSharp < 18.0) {
+        return { score: 0, matchedHarmonics: 0, fundAmp: 0, centsOffset: 0, bestMatches: [] };
+      }
+    } else {
+      if (fundAmp <= baseFloor * 0.9 || matchedHarmonics < 2 || fundSharp < 18.0) {
+        return { score: 0, matchedHarmonics: 0, fundAmp: 0, centsOffset: 0, bestMatches: [] };
+      }
+    }
+
+    if (maxSharpMatched < 19.5) {
+      return { score: 0, matchedHarmonics: 0, fundAmp: 0, centsOffset: 0, bestMatches: [] };
+    }
+
+    const richness = 1 + 0.08 * Math.min(4, matchedHarmonics - 1);
+    score *= richness;
+
+    if (expectedMidis && expectedMidis.has(midi) && matchedHarmonics >= 2) {
+      score *= 1.12;
+    }
+
+    const centsOffset = centsWeightTotal > 0 ? centsWeightedSum / centsWeightTotal : 0;
+    return { score, matchedHarmonics, fundAmp, centsOffset, bestMatches };
+  };
+
+  let firstScore = 0;
+  const startStep = Math.round(minMidi * 2);
+  const endStep = Math.round(maxMidi * 2);
+
+  for (let iter = 0; iter < maxPolyphony; iter++) {
+    let bestMidi = -1;
+    let bestScore = 0;
+    let bestResult: ReturnType<typeof scoreQuarterMidi> | null = null;
+
+    for (let step = startStep; step <= endStep; step++) {
+      const m = step / 2;
+      if (pickedSet.has(m)) continue;
+      const res = scoreQuarterMidi(m);
+      if (res.score > bestScore) {
+        bestScore = res.score;
+        bestMidi = m;
+        bestResult = res;
+      }
+    }
+
+    const minScore =
+      iter === 0
+        ? Math.max(baseFloor * 1.5, maxAmp * 0.2)
+        : Math.max(baseFloor * 1.4, firstScore * 0.18);
+
+    if (bestMidi < 0 || !bestResult || bestScore < minScore) break;
+    if (iter === 0) firstScore = bestScore;
+
+    // Suppress weak +/-0.5 and +/-1.0 semitone leakage around an already-picked pitch
+    const adjPicked =
+      pickedSet.has(bestMidi - 0.5) ||
+      pickedSet.has(bestMidi + 0.5) ||
+      pickedSet.has(bestMidi - 1) ||
+      pickedSet.has(bestMidi + 1);
+    if (adjPicked && bestResult.fundAmp < maxAmp * 0.22) {
+      pickedSet.add(bestMidi);
+      continue;
+    }
+
+    const isOctaveOrTwelfthAbove = pickedSet.has(bestMidi - 12) || pickedSet.has(bestMidi - 19);
+    if (
+      isOctaveOrTwelfthAbove &&
+      bestResult.matchedHarmonics < 3 &&
+      !(expectedMidis && expectedMidis.has(bestMidi))
+    ) {
+      pickedSet.add(bestMidi);
+      continue;
+    }
+
+    pickedSet.add(bestMidi);
+    const vel = Math.max(
+      32,
+      Math.min(120, Math.round(45 + rms * 340 + (bestScore / Math.max(1e-4, firstScore)) * 28))
+    );
+    detected.push({
+      midi: bestMidi,
+      score: bestScore,
+      velocity: vel,
+      centsOffset: bestResult.centsOffset
+    });
+
+    const refAmp = bestResult.fundAmp;
+    for (const match of bestResult.bestMatches) {
+      if (match.h === 1) {
+        residual[match.idx] *= 0.04;
+      } else {
+        const expectedHarmonic = refAmp * (OUD_SUBTRACT[match.h - 1] ?? 0.15);
+        residual[match.idx] = Math.max(0, residual[match.idx] - expectedHarmonic);
+      }
+    }
+  }
+
+  return detected;
+}
+
+/**
  * Per-key polyphonic onset + pitch-stability tracker.
  * Piano strings hold pitch within ~1-4 cents across confirmation frames;
  * human speech glides 15-80 cents and gets rejected.
@@ -375,8 +573,9 @@ export class PolyphonicMicTracker {
   update(notes: DetectedNote[], nowMs: number): { onsets: DetectedNote[]; held: number[] } {
     const byMidi = new Map<number, DetectedNote>();
     for (const n of notes) {
-      if (n.midi >= this.opts.minMidi && n.midi <= this.opts.maxMidi) {
-        byMidi.set(n.midi, n);
+      const qMidi = Math.round(n.midi * 2) / 2;
+      if (qMidi >= this.opts.minMidi && qMidi <= this.opts.maxMidi) {
+        byMidi.set(qMidi, qMidi === n.midi ? n : { ...n, midi: qMidi });
       }
     }
 

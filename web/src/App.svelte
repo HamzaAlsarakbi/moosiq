@@ -167,7 +167,7 @@
 {:else}
   {#if demoMode}
     <div class="demo-strip">
-      Public interactive demo · Passkey auth and uploads are read-only here. Try <b>Moonlight Sonata (1st Movement)</b> with real studio piano samples.
+      Public interactive demo · Passkey auth and uploads are read-only here. Try <b>Moonlight Sonata</b> on piano or <b>Bint El Shalabiya</b> on calibrated Arabic oud.
     </div>
   {/if}
   <header class="top">
@@ -184,7 +184,7 @@
         </a>
         <a href="#/learn" data-nav="learn" class:on={navKey === "learn"}>
           <svg class="ic" viewBox="0 0 16 16"><path d="M2.5 3.5h4.2a2 2 0 012 2v8a1.5 1.5 0 00-1.5-1.5H2.5z" /><path d="M13.5 3.5H9.3a2 2 0 00-2 2v8a1.5 1.5 0 011.5-1.5h4.7z" /></svg>
-          Courses <span class="tag brass">Later</span>
+          Courses
         </a>
         {#if user.operator}
           <a href="#/operator" data-nav="operator" class:on={navKey === "operator"}>
@@ -224,7 +224,7 @@
       {@const viewParam = route.params.get("view")}
       <StudioView
         slug={route.path.slice(5)}
-        initialView={viewParam === "tiles" || viewParam === "sheet" || viewParam === "split" ? viewParam : undefined}
+        initialView={viewParam === "tiles" || viewParam === "sheet" || viewParam === "split" || viewParam === "neck" ? viewParam : undefined}
         demo={demoMode}
         onToast={showToast}
       />

@@ -1,22 +1,46 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
+  import OudNeck from "../components/OudNeck.svelte";
   import { fetchSong, logPractice } from "../lib/api";
   import {
     ensureAudioCtx,
+    getOudSustainMode,
     INSTRUMENTS,
     isInstrumentReady,
     loadInstrument,
     playMetronomeClick,
     playNoteSound,
     releaseDamperPedalAudio,
+    setOudSustainMode,
+    startHeldOudSound,
     stopAllAudio,
+    stopHeldOudSound,
     unlockAudio,
     type AudioProgress,
-    type AudioStatus
+    type AudioStatus,
+    type OudSustainMode
   } from "../lib/audio";
-  import { detectPianoNotesPolyphonic, PolyphonicMicTracker } from "../lib/pitch";
-  import { renderSheet, type VFMeasureBox, type VFNoteRef } from "../lib/sheet";
+  import {
+    formatQuarterNote,
+    parseTimeSig,
+    resolveOudPosition,
+    roundQuarterMidi,
+    type OudPosition
+  } from "../lib/oud";
+  import {
+    detectOudNotesQuarterTone,
+    detectPianoNotesPolyphonic,
+    PolyphonicMicTracker
+  } from "../lib/pitch";
+  import {
+    renderSheet,
+    type VFMeasureBox,
+    type VFNotePosition,
+    type VFNoteRef
+  } from "../lib/sheet";
   import type { NoteEvent, SongPayload } from "../lib/types";
+
+  type StudioViewMode = "tiles" | "sheet" | "split" | "neck";
 
   let {
     slug,
@@ -25,7 +49,7 @@
     onToast
   }: {
     slug: string;
-    initialView?: "tiles" | "sheet" | "split";
+    initialView?: StudioViewMode;
     demo?: boolean;
     onToast: (m: string) => void;
   } = $props();
@@ -33,11 +57,13 @@
   const PREFS_KEY = "moosiq:song-prefs:v1";
   interface SongPrefs {
     mode?: "train" | "listen";
-    view?: "tiles" | "sheet" | "split";
+    view?: StudioViewMode;
     hand?: "both" | "R" | "L";
     instId?: string;
     speedPct?: number;
     showPedal?: boolean;
+    showScaleGuide?: boolean;
+    oudSustain?: OudSustainMode;
     rubato?: boolean;
     showNames?: boolean;
     showChords?: boolean;
@@ -73,6 +99,8 @@
         instId,
         speedPct,
         showPedal,
+        showScaleGuide,
+        oudSustain,
         rubato,
         showNames,
         showChords,
@@ -89,11 +117,15 @@
 
   const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const BLACK_SET = new Set([1, 3, 6, 8, 10]);
-  const midiName = (m: number) => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+  const midiName = (m: number) => NOTE_NAMES[Math.round(m) % 12] + (Math.floor(Math.round(m) / 12) - 1);
 
   let song = $state<SongPayload | null>(null);
   let loadErr = $state("");
-  let view = $state<"tiles" | "sheet" | "split">("tiles");
+  const isOud = $derived(song?.instrument === "oud");
+  const timeSigInfo = $derived(parseTimeSig(song?.timeSig));
+  const beatsPerBar = $derived(timeSigInfo.beatsPerBar);
+
+  let view = $state<StudioViewMode>("tiles");
   let mode = $state<"train" | "listen">("train");
   let hand = $state<"both" | "R" | "L">("both");
   let instId = $state("grand");
@@ -103,6 +135,8 @@
   let audioLoading = $derived(audioStatus === "loading" || audioStatus === "idle");
   let speedPct = $state(100);
   let showPedal = $state(true);
+  let showScaleGuide = $state(true);
+  let oudSustain = $state<OudSustainMode>(getOudSustainMode());
   let rubato = $state(true);
   let showNames = $state(true);
   let showChords = $state(true);
@@ -116,7 +150,12 @@
   let prefsLoadedSlug = "";
 
   $effect(() => {
-    if (initialView) view = initialView;
+    if (!initialView) return;
+    if (song?.instrument === "oud") {
+      view = initialView === "tiles" ? "split" : initialView;
+    } else if (initialView !== "neck") {
+      view = initialView;
+    }
   });
 
   // Persist per-song choices whenever the user changes a studio control (never across a slug transition)
@@ -127,6 +166,8 @@
     void instId;
     void speedPct;
     void showPedal;
+    void showScaleGuide;
+    void oudSustain;
     void rubato;
     void showNames;
     void showChords;
@@ -148,6 +189,8 @@
   let hudDynMark = $state("");
   let hudDynTouch = $state("");
   let micHeard = $state("idle");
+  let oudMicLabel = $state("");
+  let oudMicCents = $state<number | null>(null);
   let micLevelPct = $state(0);
   let hitsCount = $state(0);
   let totalActiveCount = $state(0);
@@ -159,6 +202,15 @@
   let sheetPage = $state(0);
   let sheetTotalPages = $state(1);
   let sheetRangeLabel = $state("");
+
+  // Oud fingerboard live visual markers
+  let oudWaitNote = $state<NoteEvent | null>(null);
+  let oudListenNote = $state<NoteEvent | null>(null);
+  let oudNextNote = $state<NoteEvent | null>(null);
+  let oudPluckedPos = $state<(OudPosition & { ts: number }) | null>(null);
+  let oudPluckClearTimer = 0;
+  let oudHoldSeq = 0;
+  let oudActiveHoldSeq = 0;
 
   let canvasEl: HTMLCanvasElement | null = $state(null);
   let vfStageEl: HTMLDivElement | null = $state(null);
@@ -186,11 +238,28 @@
   let ctx: CanvasRenderingContext2D | null = null;
   let vfMeasures: VFMeasureBox[] = [];
   let vfNoteEls: VFNoteRef[] = [];
+  let vfNotePositions: VFNotePosition[] = [];
+  let vfSvgWidth = 1000;
   let micStream: MediaStream | null = null;
   let micAnalyser: AnalyserNode | null = null;
   let micTimeBuf: Float32Array<ArrayBuffer> | null = null;
   let micFreqBuf: Float32Array<ArrayBuffer> | null = null;
-  const micTracker = new PolyphonicMicTracker({ minMidi: 48, maxMidi: 84, confirmFrames: 3, retriggerMs: 150, releaseFrames: 3, maxDriftCents: 9 });
+  const micTracker = new PolyphonicMicTracker({
+    minMidi: 48,
+    maxMidi: 84,
+    confirmFrames: 3,
+    retriggerMs: 150,
+    releaseFrames: 3,
+    maxDriftCents: 9
+  });
+  const oudMicTracker = new PolyphonicMicTracker({
+    minMidi: 36,
+    maxMidi: 72,
+    confirmFrames: 2,
+    retriggerMs: 130,
+    releaseFrames: 3,
+    maxDriftCents: 14
+  });
 
   function setKeyboardRange(loIn: number, hiIn: number) {
     let lo = Math.max(21, loIn);
@@ -215,7 +284,12 @@
   setKeyboardRange(48, 84);
 
   function isNoteActive(n: NoteEvent) {
+    if (song?.instrument === "oud") return true;
     return hand === "both" || n.hand === hand;
+  }
+
+  function isSheetHidden(v: StudioViewMode, oudMode: boolean) {
+    return oudMode ? v === "neck" : v === "tiles";
   }
 
   function getCurrentBpm(s: SongPayload, b: number) {
@@ -236,18 +310,19 @@
         }
       }
     }
-    const inBar = ((b % 4) + 4) % 4;
-    const breath = Math.sin((inBar / 4) * Math.PI) * 1.4 - 0.5;
+    const bpb = parseTimeSig(s.timeSig).beatsPerBar;
+    const inBar = ((b % bpb) + bpb) % bpb;
+    const breath = Math.sin((inBar / bpb) * Math.PI) * 1.4 - 0.5;
     return Math.max(24, base + breath);
   }
 
   function isPedalExpectedAt(b: number) {
-    if (!showPedal || !song?.pedals?.length) return false;
+    if (song?.instrument === "oud" || !showPedal || !song?.pedals?.length) return false;
     return song.pedals.some((p) => b >= p.start && b <= p.end);
   }
 
   function getPedalLaneWidth() {
-    return showPedal && view !== "sheet" ? 42 : 0;
+    return !isOud && showPedal && view !== "sheet" ? 42 : 0;
   }
 
   function getKeyRect(midi: number, cw: number, kbTop: number, kbH: number) {
@@ -260,12 +335,40 @@
     return { x: padL + (info.whiteIndex + 1) * ww - bw / 2, y: kbTop, w: bw, h: kbH * 0.62, black: true };
   }
 
+  function syncOudNeckState() {
+    if (!song || song.instrument !== "oud") {
+      oudWaitNote = null;
+      oudListenNote = null;
+      oudNextNote = null;
+      return;
+    }
+    if (mode === "listen") {
+      const activeIdx = song.notes.findIndex((n) => beat >= n.start && beat < n.start + n.dur);
+      oudWaitNote = null;
+      oudListenNote = activeIdx >= 0 ? song.notes[activeIdx] : null;
+      oudNextNote = activeIdx >= 0 && activeIdx + 1 < song.notes.length ? song.notes[activeIdx + 1] : null;
+      return;
+    }
+    oudListenNote = null;
+    const wNote = waiting[0] || null;
+    oudWaitNote = wNote;
+    if (wNote) {
+      const nextUnHit = song.notes.find((n) => !n.hit && n.id > wNote.id) || null;
+      oudNextNote = nextUnHit;
+    } else {
+      const upcoming = song.notes.find((n) => !n.hit && n.start >= beat - 0.01) || null;
+      oudNextNote = upcoming;
+    }
+  }
+
   function recomputeWaiting() {
     if (!song || mode !== "train") {
       waiting = [];
+      syncOudNeckState();
       return;
     }
     waiting = song.notes.filter((n) => isNoteActive(n) && !n.hit && beat >= n.start - 0.015);
+    syncOudNeckState();
   }
 
   function fmtTime(sec: number) {
@@ -273,8 +376,14 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   }
 
+  function formatNoteLabel(n: NoteEvent): string {
+    return song?.instrument === "oud" ? formatQuarterNote(n.midi, n.sp) : midiName(n.midi);
+  }
+
   function syncHud() {
     if (!song) return;
+    const oudMode = song.instrument === "oud";
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
     const spd = speedPct / 100;
     const liveBpm = getCurrentBpm(song, Math.max(0, beat)) * spd;
     const baseBpm = song.bpm * spd;
@@ -298,13 +407,17 @@
 
     if (!playing) {
       hudState = "idle";
-      hudText = "Ready · Press Play (Space).";
+      hudText = oudMode
+        ? "Ready · Press Play (Space) or tap the fingerboard."
+        : "Ready · Press Play (Space).";
     } else if (mode === "listen") {
       hudState = "listen";
-      hudText = "Listen mode";
+      hudText = oudMode ? "Listen mode · Double-course Arabic oud" : "Listen mode";
     } else if (waiting.length) {
       hudState = "wait";
-      hudText = "Waiting: " + waiting.map((n) => midiName(n.midi)).join(" + ") + " · Play keys or switch to Listen";
+      hudText = oudMode
+        ? `Waiting: ${waiting.map((n) => formatNoteLabel(n)).join(" + ")} · Tap fingerboard or pluck your oud`
+        : "Waiting: " + waiting.map((n) => formatNoteLabel(n)).join(" + ") + " · Play keys or switch to Listen";
     } else {
       hudState = "flow";
       hudText = "Flowing continuously";
@@ -314,67 +427,116 @@
     pedalCueVisual = playing && isPedalExpectedAt(beat);
     micLevelPct = Math.round(micLevel * 100);
 
-    const totalBeats = song.bars * 4;
+    const totalBeats = song.bars * bpb;
     const clamped = Math.max(0, Math.min(totalBeats, beat));
-    curBarDisplay = Math.min(song.bars, Math.floor(clamped / 4) + 1);
+    curBarDisplay = Math.min(song.bars, Math.floor(clamped / bpb) + 1);
     scrubPct = (clamped / totalBeats) * 100;
     const bps = (song.bpm / 60) * spd;
     scrubTimeText = `Bar ${curBarDisplay} / ${song.bars} · ${fmtTime(clamped / bps)} / ${fmtTime(totalBeats / bps)}`;
+
+    if (oudMode) syncOudNeckState();
+  }
+
+  function computeOudCursorSvgX(b: number): number {
+    if (!vfNotePositions.length) {
+      return vfMeasures.length ? vfMeasures[0].x : 20;
+    }
+    if (b <= vfNotePositions[0].start) return vfNotePositions[0].xCenter;
+    for (let i = 0; i < vfNotePositions.length; i++) {
+      const cur = vfNotePositions[i];
+      const next = i + 1 < vfNotePositions.length ? vfNotePositions[i + 1] : null;
+      if (next && b >= cur.start && b < next.start) {
+        const span = Math.max(0.001, next.start - cur.start);
+        const u = (b - cur.start) / span;
+        return cur.xCenter + u * (next.xCenter - cur.xCenter);
+      }
+      if (!next && b >= cur.start) {
+        const span = Math.max(0.001, cur.end - cur.start);
+        const u = Math.min(1, (b - cur.start) / span);
+        return cur.xCenter + u * Math.max(0, cur.barEndX - cur.xCenter);
+      }
+    }
+    return vfNotePositions[vfNotePositions.length - 1].barEndX;
   }
 
   function redrawSheet() {
-    if (!song || !vfStageEl || view === "tiles") return;
+    if (!song || !vfStageEl || isSheetHidden(view, song.instrument === "oud")) return;
     const res = renderSheet(vfStageEl, song, {
       page: sheetPage,
       compact: view === "split",
-      handFilter: hand,
+      handFilter: song.instrument === "oud" ? "both" : hand,
       showChords,
-      showPedal,
+      showPedal: song.instrument === "oud" ? false : showPedal,
       loopOn,
       loopA,
       loopB
     });
     vfMeasures = res.measures;
     vfNoteEls = res.noteEls;
+    vfNotePositions = res.notePositions;
+    vfSvgWidth = res.svgWidth;
     sheetPage = res.page;
     sheetTotalPages = res.totalPages;
-    sheetRangeLabel = `Page ${res.page + 1} / ${res.totalPages} · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars}`;
+    if (song.instrument === "oud") {
+      const ts = parseTimeSig(song.timeSig);
+      sheetRangeLabel = `8vb Arabic Treble Staff · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars} · ${ts.vexTimeSig}`;
+    } else {
+      sheetRangeLabel = `Page ${res.page + 1} / ${res.totalPages} · Bars ${res.startBar + 1}-${res.endBar} of ${song.bars}`;
+    }
     syncSheetLive();
   }
 
   function syncSheetLive() {
-    if (!song || !vfCursorEl || !vfMeasures.length) return;
+    if (!song || !vfCursorEl || !vfMeasures.length || !vfStageEl) return;
+    const oudMode = song.instrument === "oud";
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
     const b = Math.max(0, beat);
-    if (song.bars > 8) {
-      const targetPage = Math.min(Math.ceil(song.bars / 4) - 1, Math.floor(b / 16));
+
+    if (oudMode || song.bars > 8) {
+      const curBarNum = Math.min(song.bars, Math.floor(b / bpb) + 1);
+      const targetPage = Math.min(Math.ceil(song.bars / 4) - 1, Math.floor((curBarNum - 1) / 4));
       if (targetPage !== sheetPage) {
         sheetPage = targetPage;
         redrawSheet();
         return;
       }
     }
-    const curBarNum = Math.min(song.bars, Math.floor(b / 4) + 1);
-    const m = vfMeasures.find((x) => x.bar === curBarNum) || vfMeasures[0];
-    const frac = Math.min(1, Math.max(0, (b - (m.bar - 1) * 4) / 4));
-    const cx = m.x + frac * (m.w - 8);
-    vfCursorEl.style.transform = `translateX(${cx}px)`;
+
+    if (oudMode) {
+      const svgEl = vfStageEl.querySelector("svg");
+      const renderedW = svgEl ? svgEl.getBoundingClientRect().width || vfSvgWidth : vfSvgWidth;
+      const scaleX = renderedW / Math.max(1, vfSvgWidth);
+      const xSvg = computeOudCursorSvgX(b);
+      vfCursorEl.style.transform = `translateX(${(xSvg * scaleX).toFixed(1)}px)`;
+    } else {
+      const curBarNum = Math.min(song.bars, Math.floor(b / bpb) + 1);
+      const m = vfMeasures.find((x) => x.bar === curBarNum) || vfMeasures[0];
+      const frac = Math.min(1, Math.max(0, (b - (m.bar - 1) * bpb) / bpb));
+      const cx = m.x + frac * (m.w - 8);
+      vfCursorEl.style.transform = `translateX(${cx}px)`;
+    }
+
     vfCursorEl.classList.toggle("wait", waiting.length > 0);
 
     const waitIds = new Set(waiting.map((n) => n.id));
+    const listenId = oudMode && mode === "listen" && oudListenNote ? oudListenNote.id : -1;
     const curSong = song;
     for (const item of vfNoteEls) {
       const allHit = item.ids.every((id) => curSong.notes[id]?.hit);
       const anyWait = item.ids.some((id) => waitIds.has(id));
-      const act = hand === "both" || hand === item.hand;
+      const isListen = listenId >= 0 && item.ids.includes(listenId);
+      const act = oudMode || hand === "both" || hand === item.hand;
       const col = anyWait
         ? "#f3c969"
-        : allHit
-          ? "#6ee7b7"
-          : act
-            ? item.hand === "R"
-              ? "#d6f2ea"
-              : "#f5d7c6"
-            : "rgba(189,181,167,0.25)";
+        : isListen
+          ? "#3fb998"
+          : allHit
+            ? "#6ee7b7"
+            : act
+              ? item.hand === "R"
+                ? "#d6f2ea"
+                : "#f5d7c6"
+              : "rgba(189,181,167,0.25)";
       item.el.querySelectorAll("path,rect").forEach((el) => {
         el.setAttribute("fill", col);
         el.setAttribute("stroke", col);
@@ -383,7 +545,7 @@
   }
 
   function spawnSpark(midi: number, color: string) {
-    if (!w || !h || view === "sheet" || !keyMap[midi]) return;
+    if (!w || !h || isOud || view === "sheet" || !keyMap[midi]) return;
     const kbH = Math.round(h * 0.31);
     const rollH = h - kbH;
     const r = getKeyRect(midi, w, rollH, kbH);
@@ -400,7 +562,8 @@
   }
 
   function drawCanvas() {
-    if (!ctx || !w || !h || !song) return;
+    if (isOud || !ctx || !w || !h || !song) return;
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
     const sheetOnly = view === "sheet";
     const kbH = sheetOnly ? h - 4 : Math.round(h * 0.31);
     const rollH = h - kbH;
@@ -484,19 +647,19 @@
       const firstB = Math.floor(beat);
       const lastB = Math.ceil(beat + beatsVisible + 1);
       for (let b = firstB; b <= lastB; b++) {
-        if (b < 0 || b > song.bars * 4) continue;
+        if (b < 0 || b > song.bars * bpb) continue;
         const y = rollH - (b - beat) * pxPerBeat;
-        ctx.strokeStyle = b % 4 === 0 ? "rgba(236,224,200,0.22)" : "rgba(236,224,200,0.065)";
+        ctx.strokeStyle = b % bpb === 0 ? "rgba(236,224,200,0.22)" : "rgba(236,224,200,0.065)";
         ctx.beginPath();
         ctx.moveTo(pedW, y);
         ctx.lineTo(w, y);
         ctx.stroke();
-        if (b % 4 === 0 && b < song.bars * 4) {
+        if (b % bpb === 0 && b < song.bars * bpb) {
           ctx.fillStyle = "rgba(189,181,167,0.48)";
           ctx.font = "500 10.5px JetBrains Mono, monospace";
           ctx.textAlign = "left";
           ctx.textBaseline = "bottom";
-          ctx.fillText("Bar " + (b / 4 + 1), pedW + 8, y - 4);
+          ctx.fillText("Bar " + (b / bpb + 1), pedW + 8, y - 4);
           if (showChords) {
             const ch = song.chords.find((c) => c.beat === b);
             if (ch) {
@@ -681,50 +844,117 @@
   }
 
   function setUserPedal(down: boolean) {
-    if (userPedalDown === down) return;
+    if (isOud || userPedalDown === down) return;
     userPedalDown = down;
     if (!down) releaseDamperPedalAudio();
     syncHud();
     drawCanvas();
   }
 
-  function triggerUserMidi(midi: number, vel = 96, source: "key" | "mic" | "midi" = "key") {
-    if (!song || midi < minMidi || midi > maxMidi) return;
-    pressed[midi] = performance.now() + (source === "midi" ? 4000 : 280);
-    micLevel = 0.92;
-    micHeard = `${source === "midi" ? "MIDI" : source === "mic" ? "Mic" : "Key"}: ${midiName(midi)}`;
-    const ped = userPedalDown || (mode === "listen" && autoPedalDown);
-    if (source !== "mic") {
-      void unlockAudio();
-      playNoteSound(instId, midi, 0.72, vel, ped, 0);
+  function flashOudPluck(midi: number, courseIndex?: number, semitones?: number) {
+    const pos =
+      typeof courseIndex === "number" && typeof semitones === "number"
+        ? { courseIndex, semitones, midi: roundQuarterMidi(midi) }
+        : resolveOudPosition(midi, courseIndex);
+    oudPluckedPos = { ...pos, ts: performance.now() };
+    clearTimeout(oudPluckClearTimer);
+    oudPluckClearTimer = window.setTimeout(() => {
+      oudPluckedPos = null;
+    }, 520);
+  }
+
+  function triggerUserMidi(
+    midi: number,
+    vel = 96,
+    source: "key" | "mic" | "midi" | "neck" = "key",
+    courseIndex?: number,
+    semitones?: number,
+    centsOffset?: number
+  ) {
+    if (!song) return;
+    const oudMode = song.instrument === "oud";
+    const qMidi = oudMode ? roundQuarterMidi(midi) : midi;
+    if (oudMode) {
+      if (qMidi < 36 || qMidi > 72) return;
+      flashOudPluck(qMidi, courseIndex, semitones);
+      micLevel = 0.92;
+      const lbl = formatQuarterNote(qMidi);
+      oudMicLabel = lbl;
+      oudMicCents = typeof centsOffset === "number" ? Math.round(centsOffset) : 0;
+      micHeard = `${source === "mic" ? "Mic" : "Oud"}: ${lbl}`;
+      if (source !== "mic" && source !== "neck") {
+        void unlockAudio();
+        playNoteSound(instId, qMidi, 0.9, vel, false, 0, courseIndex);
+      }
+    } else {
+      if (midi < minMidi || midi > maxMidi) return;
+      pressed[midi] = performance.now() + (source === "midi" ? 4000 : 280);
+      micLevel = 0.92;
+      micHeard = `${source === "midi" ? "MIDI" : source === "mic" ? "Mic" : "Key"}: ${midiName(midi)}`;
+      const ped = userPedalDown || (mode === "listen" && autoPedalDown);
+      if (source !== "mic") {
+        void unlockAudio();
+        playNoteSound(instId, midi, 0.72, vel, ped, 0);
+      }
     }
 
     if (mode === "train") {
       let matched = false;
       for (const n of song.notes) {
-        if (!isNoteActive(n) || n.hit || n.midi !== midi) continue;
+        if (!isNoteActive(n) || n.hit || Math.abs(n.midi - qMidi) >= 0.01) continue;
         if (n.start <= beat + 0.62 && n.start >= beat - 0.18) {
           n.hit = true;
           matched = true;
           hitsCount++;
-          spawnSpark(midi, "#6ee7b7");
+          if (!oudMode) spawnSpark(midi, "#6ee7b7");
           break;
         }
       }
       if (matched) {
         recomputeWaiting();
         syncHud();
-        if (view !== "tiles") syncSheetLive();
+        if (!isSheetHidden(view, oudMode)) syncSheetLive();
       }
     }
-    drawCanvas();
+    if (!oudMode) drawCanvas();
+  }
+
+  function handleOudNeckPluckStart(midi: number, courseIndex: number, semitones: number) {
+    if (!song) return;
+    void unlockAudio();
+    const q = roundQuarterMidi(midi);
+    const seq = ++oudHoldSeq;
+    oudActiveHoldSeq = seq;
+    if (instId === "oud") {
+      if (!isInstrumentReady("oud")) {
+        void preloadInstrument("oud").then(() => {
+          if (instId !== "oud" || !isInstrumentReady("oud")) return;
+          if (oudActiveHoldSeq === seq) {
+            startHeldOudSound(q, courseIndex);
+          } else if (oudHoldSeq === seq) {
+            // Pointer lifted before samples finished loading: play a finite one-shot pluck instead of a held loop.
+            playNoteSound("oud", q, 0.75, 96, false, 0, courseIndex);
+          }
+        });
+      } else {
+        startHeldOudSound(q, courseIndex);
+      }
+    } else {
+      playNoteSound(instId, q, 0.9, 96, false, 0, courseIndex);
+    }
+    triggerUserMidi(q, 96, "neck", courseIndex, semitones, 0);
+  }
+
+  function handleOudNeckPluckEnd() {
+    oudActiveHoldSeq = 0;
+    if (instId === "oud") stopHeldOudSound();
   }
 
   function simulateHit() {
     if (!song) return;
-    if (!playing) setPlaying(true);
+    if (!playing) void setPlaying(true);
     if (waiting.length > 0) {
-      waiting.slice().forEach((n) => triggerUserMidi(n.midi, n.vel || 96, "key"));
+      waiting.slice().forEach((n) => triggerUserMidi(n.midi, n.vel || 96, "key", n.course));
       return;
     }
     let nextStart = Infinity;
@@ -735,7 +965,7 @@
     if (nextStart !== Infinity && nextStart - beat <= 0.65) {
       song.notes
         .filter((n) => isNoteActive(n) && !n.hit && Math.abs(n.start - nextStart) < 0.06)
-        .forEach((n) => triggerUserMidi(n.midi, n.vel || 96, "key"));
+        .forEach((n) => triggerUserMidi(n.midi, n.vel || 96, "key", n.course));
     }
   }
 
@@ -758,8 +988,8 @@
       audioStatus = "loading";
       audioPct = 4;
     }
-    const res = await loadInstrument(targetId, (p) => handleAudioProgress(targetId, p));
-    if (!res && targetId === instId) {
+    await loadInstrument(targetId, (p) => handleAudioProgress(targetId, p));
+    if (!isInstrumentReady(targetId) && targetId === instId) {
       onToast("Could not load studio samples; check your connection");
     }
   }
@@ -777,7 +1007,10 @@
     } else {
       playing = false;
       stopAllAudio(instId);
-      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
     }
     syncHud();
     drawCanvas();
@@ -786,6 +1019,8 @@
   function tick(now: number) {
     frame = 0;
     if (!song) return;
+    const oudMode = song.instrument === "oud";
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
     const dt = Math.min((now - lastTs) / 1000, 0.05);
     lastTs = now;
 
@@ -802,49 +1037,80 @@
       micAnalyser.getFloatFrequencyData(micFreqBuf);
       const expectedSet =
         mode === "train" && waiting.length > 0 ? new Set(waiting.map((n) => n.midi)) : undefined;
-      const detected = detectPianoNotesPolyphonic(
-        micFreqBuf,
-        rms,
-        ensureAudioCtx().sampleRate,
-        micAnalyser.fftSize,
-        minMidi,
-        maxMidi,
-        6,
-        expectedSet
-      );
-      const { onsets, held } = micTracker.update(detected, now);
-      for (const n of onsets) {
-        triggerUserMidi(n.midi, n.velocity, "mic");
-      }
-      if (held.length > 0) {
-        for (const m of held) {
-          pressed[m] = Math.max(pressed[m] || 0, now + 95);
+
+      if (oudMode) {
+        const detected = detectOudNotesQuarterTone(
+          micFreqBuf,
+          rms,
+          ensureAudioCtx().sampleRate,
+          micAnalyser.fftSize,
+          36,
+          72,
+          2,
+          expectedSet
+        );
+        const { onsets, held } = oudMicTracker.update(detected, now);
+        for (const n of onsets) {
+          triggerUserMidi(n.midi, n.velocity, "mic", undefined, undefined, n.centsOffset);
         }
-        micHeard = held.map((m) => midiName(m)).join(" + ");
-      } else if (rms < 0.008) {
-        micHeard = "listening";
+        if (detected.length > 0) {
+          const top = detected[0];
+          oudMicLabel = formatQuarterNote(top.midi);
+          oudMicCents = Math.round(top.centsOffset);
+          micHeard = `${oudMicLabel} (${oudMicCents >= 0 ? "+" : ""}${oudMicCents}¢)`;
+        } else if (held.length > 0) {
+          oudMicLabel = formatQuarterNote(held[0]);
+          micHeard = held.map((m) => formatQuarterNote(m)).join(" + ");
+        } else if (rms < 0.008) {
+          micHeard = "listening";
+        }
+      } else {
+        const detected = detectPianoNotesPolyphonic(
+          micFreqBuf,
+          rms,
+          ensureAudioCtx().sampleRate,
+          micAnalyser.fftSize,
+          minMidi,
+          maxMidi,
+          6,
+          expectedSet
+        );
+        const { onsets, held } = micTracker.update(detected, now);
+        for (const n of onsets) {
+          triggerUserMidi(n.midi, n.velocity, "mic");
+        }
+        if (held.length > 0) {
+          for (const m of held) {
+            pressed[m] = Math.max(pressed[m] || 0, now + 95);
+          }
+          micHeard = held.map((m) => midiName(m)).join(" + ");
+        } else if (rms < 0.008) {
+          micHeard = "listening";
+        }
       }
     } else if (micLevel > 0) {
       micLevel = Math.max(0, micLevel - dt * 2.4);
     }
 
-    for (const s of sparks) {
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.vy += 210 * dt;
-      s.life -= dt * 2.4;
+    if (!oudMode) {
+      for (const s of sparks) {
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vy += 210 * dt;
+        s.life -= dt * 2.4;
+      }
+      sparks = sparks.filter((s) => s.life > 0);
     }
-    sparks = sparks.filter((s) => s.life > 0);
 
     if (playing) {
       const liveBpm = getCurrentBpm(song, Math.max(0, beat));
       const bps = (liveBpm / 60) * (speedPct / 100);
       const nextBeat = beat + bps * dt;
-      const loopEnd = loopOn ? loopB * 4 : song.bars * 4;
-      const loopStart = loopOn ? (loopA - 1) * 4 : 0;
+      const loopEnd = loopOn ? loopB * bpb : song.bars * bpb;
+      const loopStart = loopOn ? (loopA - 1) * bpb : 0;
 
       const shouldPedal = isPedalExpectedAt(beat);
-      if (mode === "listen" && showPedal) {
+      if (!oudMode && mode === "listen" && showPedal) {
         if (autoPedalDown && !shouldPedal) releaseDamperPedalAudio();
         autoPedalDown = shouldPedal;
       } else {
@@ -866,13 +1132,20 @@
           recomputeWaiting();
           if (waiting.length === 0) beat = nextBeat;
         }
-        if (hand !== "both" && waiting.length === 0) {
+        if (!oudMode && hand !== "both" && waiting.length === 0) {
           for (const n of song.notes) {
             if (isNoteActive(n) || n.played) continue;
             if (beat >= n.start && n.start >= loopStart) {
               n.played = true;
               if (beat - n.start <= 0.4) {
-                playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), Math.round((n.vel || 80) * 0.68), shouldPedal, 0);
+                playNoteSound(
+                  instId,
+                  n.midi,
+                  Math.max(0.35, n.dur / bps),
+                  Math.round((n.vel || 80) * 0.68),
+                  shouldPedal,
+                  0
+                );
               }
             }
           }
@@ -887,16 +1160,23 @@
             n.hit = true;
             hitsCount++;
             if (beat - n.start <= 0.4) {
-              let delay = 0;
-              let vel = n.vel || 92;
-              if (rubato && song.tempoMap?.length) {
-                if (n.hand === "R" && vel >= 72) delay = 0.016;
-                else if (n.hand === "R") delay = 0.006 + Math.random() * 0.006;
-                else if (n.midi > 42) delay = 0.007;
-                vel = Math.max(24, Math.min(115, Math.round(vel + (Math.random() - 0.5) * 4)));
+              if (oudMode) {
+                const noteDurSec = Math.max(0.24, n.dur / bps);
+                const isBarHead = Math.abs(n.start % bpb) < 0.05;
+                const vel = isBarHead ? Math.max(n.vel || 94, 102) : n.dur >= 1.4 ? Math.max(n.vel || 92, 98) : n.vel || 90;
+                playNoteSound(instId, n.midi, noteDurSec, vel, false, 0, n.course);
+              } else {
+                let delay = 0;
+                let vel = n.vel || 92;
+                if (rubato && song.tempoMap?.length) {
+                  if (n.hand === "R" && vel >= 72) delay = 0.016;
+                  else if (n.hand === "R") delay = 0.006 + Math.random() * 0.006;
+                  else if (n.midi > 42) delay = 0.007;
+                  vel = Math.max(24, Math.min(115, Math.round(vel + (Math.random() - 0.5) * 4)));
+                }
+                playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), vel, autoPedalDown, delay);
+                spawnSpark(n.midi, n.hand === "R" ? "#3fb998" : "#e07b53");
               }
-              playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), vel, autoPedalDown, delay);
-              spawnSpark(n.midi, n.hand === "R" ? "#3fb998" : "#e07b53");
             }
           }
         }
@@ -906,7 +1186,7 @@
         const bInt = Math.floor(beat);
         if (bInt !== lastMetroBeat) {
           lastMetroBeat = bInt;
-          playMetronomeClick(bInt % 4 === 0);
+          playMetronomeClick(bInt % bpb === 0);
         }
       }
 
@@ -918,18 +1198,20 @@
               n.played = false;
             }
           }
-          beat = loopStart - 0.35;
+          beat = loopStart - (oudMode ? 0.05 : 0.35);
           lastMetroBeat = -99;
         } else {
           const acc = totalActiveCount ? Math.min(100, Math.round((hitsCount / totalActiveCount) * 100)) : 100;
           const durSec = sessionStartTs ? Math.max(10, Math.round((Date.now() - sessionStartTs) / 1000)) : 60;
-          const instName = INSTRUMENTS.find((i) => i.id === instId)?.name || "Concert Grand Piano";
+          const instName =
+            INSTRUMENTS.find((i) => i.id === instId)?.name ||
+            (oudMode ? "Arabic Oud (Studio Sampled)" : "Concert Grand Piano");
           void logPractice({
             slug: song.slug,
             song: song.title,
             mode: mode === "train" ? "Train" : "Listen",
-            hand: hand === "both" ? "Both" : hand === "R" ? "Right" : "Left",
-            pedal: showPedal,
+            hand: oudMode ? "Oud" : hand === "both" ? "Both" : hand === "R" ? "Right" : "Left",
+            pedal: oudMode ? false : showPedal,
             speed: speedPct,
             acc,
             notes_hit: hitsCount,
@@ -939,13 +1221,13 @@
           }).catch(() => {});
           onToast(`Session saved · ${acc}% accuracy`);
           sessionStartTs = 0;
-          setPlaying(false);
+          void setPlaying(false);
         }
       }
     }
 
     syncHud();
-    if (view !== "tiles") syncSheetLive();
+    if (!isSheetHidden(view, oudMode)) syncSheetLive();
     drawCanvas();
     if (playing || micEnabled || sparks.length > 0) {
       frame = requestAnimationFrame(tick);
@@ -954,10 +1236,12 @@
 
   function jumpToBar(bar: number) {
     if (!song) return;
+    const oudMode = song.instrument === "oud";
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
     const b = Math.max(1, Math.min(song.bars, bar));
-    const targetBeat = (b - 1) * 4;
+    const targetBeat = (b - 1) * bpb;
     stopAllAudio(instId);
-    beat = targetBeat - 0.08;
+    beat = targetBeat - (oudMode ? 0.01 : 0.08);
     lastMetroBeat = -99;
     for (const n of song.notes) {
       if (n.start < targetBeat - 0.02) {
@@ -972,36 +1256,43 @@
     recomputeWaiting();
     syncHud();
     drawCanvas();
-    if (view !== "tiles") syncSheetLive();
+    if (!isSheetHidden(view, oudMode)) syncSheetLive();
   }
 
   function resetSong() {
     if (!song) return;
-    setPlaying(false);
-    for (const n of song.notes) { n.hit = false; n.played = false; }
-    beat = loopOn ? (loopA - 1) * 4 - 0.5 : -1.2;
-    sheetPage = Math.floor(Math.max(0, beat) / 16);
+    const oudMode = song.instrument === "oud";
+    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    void setPlaying(false);
+    for (const n of song.notes) {
+      n.hit = false;
+      n.played = false;
+    }
+    beat = loopOn ? (loopA - 1) * bpb - (oudMode ? 0.01 : 0.5) : oudMode ? 0 : -1.2;
+    const curBarNum = Math.max(1, Math.floor(Math.max(0, beat) / bpb) + 1);
+    sheetPage = Math.floor((curBarNum - 1) / 4);
     hitsCount = 0;
     waiting = [];
     sparks = [];
     lastMetroBeat = -99;
     totalActiveCount = song.notes.filter(isNoteActive).length;
+    recomputeWaiting();
     syncHud();
-    if (view !== "tiles") redrawSheet();
+    if (!isSheetHidden(view, oudMode)) redrawSheet();
     drawCanvas();
   }
 
-  function switchViewInPlace(nextView: "tiles" | "sheet" | "split") {
+  function switchViewInPlace(nextView: StudioViewMode) {
     view = nextView;
     if (song) history.replaceState(null, "", `#/play/${song.slug}?view=${nextView}`);
     requestAnimationFrame(() => {
-      if (nextView !== "tiles") redrawSheet();
+      if (song && !isSheetHidden(nextView, song.instrument === "oud")) redrawSheet();
       resizeCanvas();
     });
   }
 
   function resizeCanvas() {
-    if (!canvasEl) return;
+    if (isOud || !canvasEl) return;
     const ratio = window.devicePixelRatio || 1;
     w = canvasEl.clientWidth;
     h = canvasEl.clientHeight;
@@ -1021,8 +1312,11 @@
       micTimeBuf = null;
       micFreqBuf = null;
       micTracker.reset();
+      oudMicTracker.reset();
       micEnabled = false;
       micHeard = "idle";
+      oudMicLabel = "";
+      oudMicCents = null;
       onToast("Microphone stopped");
       return;
     }
@@ -1039,10 +1333,15 @@
       micTimeBuf = new Float32Array(new ArrayBuffer(micAnalyser.fftSize * 4));
       micFreqBuf = new Float32Array(new ArrayBuffer(micAnalyser.frequencyBinCount * 4));
       micTracker.reset();
+      oudMicTracker.reset();
       src.connect(micAnalyser);
       micEnabled = true;
       micHeard = "listening";
-      onToast("Polyphonic mic active (chords + single keys)");
+      onToast(
+        isOud
+          ? "Quarter-tone oud mic active (24-TET intonation)"
+          : "Polyphonic mic active (chords + single keys)"
+      );
       runLoop();
     } catch {
       onToast("Mic permission blocked or unavailable");
@@ -1050,7 +1349,7 @@
   }
 
   function onCanvasPointerDown(e: PointerEvent) {
-    if (!canvasEl) return;
+    if (isOud || !canvasEl) return;
     const rect = canvasEl.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -1058,16 +1357,25 @@
     const kbH = sheetOnly ? h - 4 : Math.round(h * 0.31);
     const rollH = h - kbH;
     const pedW = getPedalLaneWidth();
-    if (pedW > 0 && x < pedW && y >= rollH) { setUserPedal(true); return; }
+    if (pedW > 0 && x < pedW && y >= rollH) {
+      setUserPedal(true);
+      return;
+    }
     if (y < rollH) return;
     for (let m = minMidi; m <= maxMidi; m++) {
       if (!keyMap[m]?.black) continue;
       const r = getKeyRect(m, w, rollH, kbH);
-      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { triggerUserMidi(m, 98, "key"); return; }
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+        triggerUserMidi(m, 98, "key");
+        return;
+      }
     }
     for (const m of whiteKeys) {
       const r = getKeyRect(m, w, rollH, kbH);
-      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { triggerUserMidi(m, 98, "key"); return; }
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+        triggerUserMidi(m, 98, "key");
+        return;
+      }
     }
   }
 
@@ -1080,7 +1388,10 @@
       jumpToBar(Math.floor(frac * song.bars) + 1);
     };
     seek(e);
-    const up = () => { window.removeEventListener("pointermove", seek); window.removeEventListener("pointerup", up); };
+    const up = () => {
+      window.removeEventListener("pointermove", seek);
+      window.removeEventListener("pointerup", up);
+    };
     window.addEventListener("pointermove", seek);
     window.addEventListener("pointerup", up);
   }
@@ -1092,16 +1403,32 @@
 
   function onKeyDown(e: KeyboardEvent) {
     if (!song) return;
-    if (e.key === "Shift" && !e.repeat) { setUserPedal(true); return; }
+    if (e.key === "Shift" && !e.repeat && !isOud) {
+      setUserPedal(true);
+      return;
+    }
     if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement).tagName)) return;
-    if (e.key === " ") { e.preventDefault(); if (!audioLoading) void setPlaying(!playing); return; }
-    if (e.key === "Enter") { e.preventDefault(); simulateHit(); return; }
-    const m = QWERTY[e.key.toLowerCase()];
-    if (m !== undefined && !e.repeat) { e.preventDefault(); triggerUserMidi(m, 96, "key"); }
+    if (e.key === " ") {
+      e.preventDefault();
+      if (!audioLoading) void setPlaying(!playing);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      simulateHit();
+      return;
+    }
+    if (!isOud) {
+      const m = QWERTY[e.key.toLowerCase()];
+      if (m !== undefined && !e.repeat) {
+        e.preventDefault();
+        triggerUserMidi(m, 96, "key");
+      }
+    }
   }
 
   function onKeyUp(e: KeyboardEvent) {
-    if (e.key === "Shift") setUserPedal(false);
+    if (e.key === "Shift" && !isOud) setUserPedal(false);
   }
 
   // Load song only when slug changes (untrack prevents controls/play state from re-fetching the song)
@@ -1109,56 +1436,81 @@
   $effect(() => {
     const targetSlug = slug;
     const seq = ++loadSeq;
-    let targetInst = "grand";
     untrack(() => {
       prefsLoadedSlug = "";
+      oudHoldSeq++;
+      oudActiveHoldSeq = 0;
       stopAllAudio(instId);
       void setPlaying(false);
       loadErr = "";
-
-      const saved = readSongPrefs(targetSlug);
-      mode = saved.mode === "train" || saved.mode === "listen" ? saved.mode : demo ? "listen" : "train";
-      view = initialView ?? (saved.view === "tiles" || saved.view === "sheet" || saved.view === "split" ? saved.view : "tiles");
-      hand = saved.hand === "both" || saved.hand === "R" || saved.hand === "L" ? saved.hand : "both";
-      const validInst = saved.instId && INSTRUMENTS.some((i) => i.id === saved.instId) ? saved.instId : "grand";
-      instId = validInst;
-      targetInst = validInst;
-      speedPct = typeof saved.speedPct === "number" && saved.speedPct >= 50 && saved.speedPct <= 125 ? saved.speedPct : 100;
-      showPedal = typeof saved.showPedal === "boolean" ? saved.showPedal : true;
-      rubato = typeof saved.rubato === "boolean" ? saved.rubato : true;
-      showNames = typeof saved.showNames === "boolean" ? saved.showNames : true;
-      showChords = typeof saved.showChords === "boolean" ? saved.showChords : true;
-      metronome = typeof saved.metronome === "boolean" ? saved.metronome : false;
-      loopOn = typeof saved.loopOn === "boolean" ? saved.loopOn : false;
-      void preloadInstrument(targetInst);
+      oudPluckedPos = null;
+      oudMicLabel = "";
+      oudMicCents = null;
     });
     fetchSong(targetSlug)
       .then((s) => {
         if (seq !== loadSeq) return;
-        song = s;
-        let lo = 48;
-        let hi = 84;
-        for (const n of s.notes) {
-          if (n.midi < lo) lo = n.midi;
-          if (n.midi > hi) hi = n.midi;
-        }
-        if (lo < 48 || hi > 84) setKeyboardRange(lo - 1, hi + 1);
-        else setKeyboardRange(48, 84);
+        const songIsOud = s.instrument === "oud";
         const saved = readSongPrefs(targetSlug);
+
+        mode = saved.mode === "train" || saved.mode === "listen" ? saved.mode : demo ? "listen" : "train";
+        if (songIsOud) {
+          const requestedView = initialView === "tiles" ? "split" : initialView;
+          const savedView = saved.view === "split" || saved.view === "neck" || saved.view === "sheet" ? saved.view : "split";
+          view = requestedView ?? savedView;
+        } else {
+          const requestedView = initialView && initialView !== "neck" ? initialView : undefined;
+          const savedView = saved.view === "tiles" || saved.view === "sheet" || saved.view === "split" ? saved.view : "tiles";
+          view = requestedView ?? savedView;
+        }
+
+        hand = saved.hand === "both" || saved.hand === "R" || saved.hand === "L" ? saved.hand : "both";
+        const defaultInst = songIsOud ? "oud" : "grand";
+        const validInst = saved.instId && INSTRUMENTS.some((i) => i.id === saved.instId) ? saved.instId : defaultInst;
+        instId = validInst;
+        speedPct = typeof saved.speedPct === "number" && saved.speedPct >= 50 && saved.speedPct <= 125 ? saved.speedPct : 100;
+        showPedal = typeof saved.showPedal === "boolean" ? saved.showPedal : true;
+        showScaleGuide = typeof saved.showScaleGuide === "boolean" ? saved.showScaleGuide : true;
+        oudSustain = saved.oudSustain || "auto";
+        setOudSustainMode(oudSustain);
+        rubato = typeof saved.rubato === "boolean" ? saved.rubato : true;
+        showNames = typeof saved.showNames === "boolean" ? saved.showNames : true;
+        showChords = typeof saved.showChords === "boolean" ? saved.showChords : true;
+        metronome = typeof saved.metronome === "boolean" ? saved.metronome : false;
+        loopOn = typeof saved.loopOn === "boolean" ? saved.loopOn : false;
+
+        song = s;
+        if (songIsOud) {
+          minMidi = 36;
+          maxMidi = 72;
+          oudMicTracker.reset();
+        } else {
+          let lo = 48;
+          let hi = 84;
+          for (const n of s.notes) {
+            if (n.midi < lo) lo = n.midi;
+            if (n.midi > hi) hi = n.midi;
+          }
+          if (lo < 48 || hi > 84) setKeyboardRange(lo - 1, hi + 1);
+          else setKeyboardRange(48, 84);
+        }
+
         const defB = Math.min(4, s.bars);
         const savedA = typeof saved.loopA === "number" ? Math.max(1, Math.min(s.bars, Math.round(saved.loopA))) : 1;
         const savedB = typeof saved.loopB === "number" ? Math.max(savedA, Math.min(s.bars, Math.round(saved.loopB))) : defB;
         loopA = savedA;
         loopB = savedB;
-        beat = -1.2;
+        beat = songIsOud ? 0 : -1.2;
         sheetPage = 0;
         hitsCount = 0;
         totalActiveCount = s.notes.filter(isNoteActive).length;
         prefsLoadedSlug = targetSlug;
+        recomputeWaiting();
         syncHud();
+        void preloadInstrument(validInst);
         requestAnimationFrame(() => {
           resizeCanvas();
-          if (view !== "tiles") redrawSheet();
+          if (!isSheetHidden(view, songIsOud)) redrawSheet();
         });
       })
       .catch((e) => {
@@ -1170,13 +1522,18 @@
   // Observe canvas resize once the canvas mounts after song loads
   $effect(() => {
     const el = canvasEl;
-    if (!el) return;
+    if (!el || isOud) return;
     const ro = new ResizeObserver(() => resizeCanvas());
     ro.observe(el);
     return () => ro.disconnect();
   });
 
   onMount(() => {
+    const onResize = () => {
+      if (song && !isSheetHidden(view, song.instrument === "oud")) syncSheetLive();
+    };
+    window.addEventListener("resize", onResize);
+
     if ("requestMIDIAccess" in navigator) {
       (navigator as unknown as { requestMIDIAccess: () => Promise<any> })
         .requestMIDIAccess()
@@ -1213,10 +1570,17 @@
         })
         .catch(() => {});
     }
+
+    return () => {
+      window.removeEventListener("resize", onResize);
+    };
   });
 
   onDestroy(() => {
+    oudHoldSeq++;
+    oudActiveHoldSeq = 0;
     if (frame) cancelAnimationFrame(frame);
+    clearTimeout(oudPluckClearTimer);
     stopAllAudio(instId);
     micStream?.getTracks().forEach((t) => t.stop());
   });
@@ -1234,17 +1598,29 @@
       <a class="btn sm quiet" href="#/">← Songs</a>
       <div class="studio-title">
         <b>{song.title}</b>
-        <small>{song.keySig} · {Math.round(song.bpm)} BPM</small>
+        <small>{song.keySig}{song.timeSig ? ` · ${song.timeSig}` : ""} · {Math.round(song.bpm)} BPM</small>
       </div>
+      {#if isOud}
+        <span class="oud-pill"><b>C-F-A-D-G-C</b> · Arabic 6-course</span>
+        {#if song.maqam}
+          <span class="tag brass">{song.maqam}</span>
+        {/if}
+      {/if}
       <div class="spacer"></div>
       <div class="seg" role="group" aria-label="View mode">
-        <button type="button" class:on={view === "tiles"} onclick={() => switchViewInPlace("tiles")}>Piano Tiles</button>
-        <button type="button" class:on={view === "sheet"} onclick={() => switchViewInPlace("sheet")}>Sheet Music</button>
-        <button type="button" class:on={view === "split"} onclick={() => switchViewInPlace("split")}>Split</button>
+        {#if isOud}
+          <button type="button" class:on={view === "split"} onclick={() => switchViewInPlace("split")}>Neck &amp; Sheet</button>
+          <button type="button" class:on={view === "neck"} onclick={() => switchViewInPlace("neck")}>Fingerboard</button>
+          <button type="button" class:on={view === "sheet"} onclick={() => switchViewInPlace("sheet")}>Sheet Music</button>
+        {:else}
+          <button type="button" class:on={view === "tiles"} onclick={() => switchViewInPlace("tiles")}>Piano Tiles</button>
+          <button type="button" class:on={view === "sheet"} onclick={() => switchViewInPlace("sheet")}>Sheet Music</button>
+          <button type="button" class:on={view === "split"} onclick={() => switchViewInPlace("split")}>Split</button>
+        {/if}
       </div>
       <div class="seg" role="group" aria-label="Practice mode">
-        <button type="button" class:on={mode === "train"} onclick={() => { mode = "train"; recomputeWaiting(); syncHud(); drawCanvas(); }}>Train</button>
-        <button type="button" class:on={mode === "listen"} onclick={() => { mode = "listen"; waiting = []; syncHud(); drawCanvas(); }}>Listen</button>
+        <button type="button" class:on={mode === "train"} onclick={() => { mode = "train"; recomputeWaiting(); syncHud(); drawCanvas(); if (!isSheetHidden(view, isOud)) syncSheetLive(); }}>Train</button>
+        <button type="button" class:on={mode === "listen"} onclick={() => { mode = "listen"; waiting = []; syncHud(); drawCanvas(); if (!isSheetHidden(view, isOud)) syncSheetLive(); }}>Listen</button>
       </div>
     </div>
 
@@ -1282,9 +1658,14 @@
             void preloadInstrument(picked).then(async () => {
               if (picked !== instId || !isInstrumentReady(picked)) return;
               await unlockAudio();
-              playNoteSound(picked, 60, 0.75, 84, false);
-              setTimeout(() => playNoteSound(picked, 64, 0.75, 86, false), 90);
-              setTimeout(() => playNoteSound(picked, 67, 0.85, 90, false), 180);
+              if (picked === "oud") {
+                playNoteSound(picked, 50, 0.85, 94, false, 0, 2);
+                setTimeout(() => playNoteSound(picked, 55, 0.95, 96, false, 0, 1), 160);
+              } else {
+                playNoteSound(picked, 60, 0.75, 84, false);
+                setTimeout(() => playNoteSound(picked, 64, 0.75, 86, false), 90);
+                setTimeout(() => playNoteSound(picked, 67, 0.85, 90, false), 180);
+              }
             });
           }}
         >
@@ -1294,35 +1675,63 @@
         </select>
       </label>
 
-      <label class="ctrl-lbl">
-        Hands
-        <select
-          bind:value={hand}
-          onchange={() => {
-            if (!song) return;
-            totalActiveCount = song.notes.filter(isNoteActive).length;
-            hitsCount = song.notes.filter((n) => isNoteActive(n) && n.hit).length;
-            recomputeWaiting();
-            syncHud();
-            drawCanvas();
-            if (view !== "tiles") redrawSheet();
-          }}
-        >
-          <option value="both">Both hands</option>
-          <option value="R">Right hand</option>
-          <option value="L">Left hand</option>
-        </select>
-      </label>
+      {#if isOud}
+        <label class="ctrl-lbl" title="How long notes sustain on the Arabic oud">
+          Sustain
+          <select
+            bind:value={oudSustain}
+            onchange={() => {
+              setOudSustainMode(oudSustain);
+              if (isInstrumentReady("oud")) {
+                void unlockAudio();
+                playNoteSound("oud", 55, 1.4, 96, false, 0, 1);
+              }
+            }}
+          >
+            <option value="auto">Auto (Ring + Risha Tremolo)</option>
+            <option value="ring">Natural Ring + Vibrato</option>
+            <option value="tremolo">Risha Tremolo (Rash)</option>
+            <option value="dry">Dry Pluck (Fardah)</option>
+          </select>
+        </label>
+      {:else}
+        <label class="ctrl-lbl">
+          Hands
+          <select
+            bind:value={hand}
+            onchange={() => {
+              if (!song) return;
+              totalActiveCount = song.notes.filter(isNoteActive).length;
+              hitsCount = song.notes.filter((n) => isNoteActive(n) && n.hit).length;
+              recomputeWaiting();
+              syncHud();
+              drawCanvas();
+              if (view !== "tiles") redrawSheet();
+            }}
+          >
+            <option value="both">Both hands</option>
+            <option value="R">Right hand</option>
+            <option value="L">Left hand</option>
+          </select>
+        </label>
+      {/if}
 
       <label class="ctrl-lbl">
         Speed <span class="mono">{speedPct}%</span>
         <input type="range" min="50" max="125" step="5" bind:value={speedPct} oninput={syncHud} />
       </label>
 
-      <label class="ctrl-lbl">
-        <input type="checkbox" bind:checked={showPedal} onchange={() => { syncHud(); drawCanvas(); if (view !== "tiles") redrawSheet(); }} />
-        Pedal
-      </label>
+      {#if isOud}
+        <label class="ctrl-lbl">
+          <input type="checkbox" bind:checked={showScaleGuide} />
+          Scale guide
+        </label>
+      {:else}
+        <label class="ctrl-lbl">
+          <input type="checkbox" bind:checked={showPedal} onchange={() => { syncHud(); drawCanvas(); if (view !== "tiles") redrawSheet(); }} />
+          Pedal
+        </label>
+      {/if}
 
       {#if song.tempoMap?.length}
         <label class="ctrl-lbl">
@@ -1337,8 +1746,8 @@
       </label>
 
       <label class="ctrl-lbl">
-        <input type="checkbox" bind:checked={showChords} onchange={() => { drawCanvas(); if (view !== "tiles") redrawSheet(); }} />
-        Chords
+        <input type="checkbox" bind:checked={showChords} onchange={() => { drawCanvas(); if (!isSheetHidden(view, isOud)) redrawSheet(); }} />
+        {isOud ? "Phrase cues" : "Chords"}
       </label>
 
       <label class="ctrl-lbl">
@@ -1349,12 +1758,12 @@
 
     <div class="timeline">
       <label class="ctrl-lbl">
-        <input type="checkbox" bind:checked={loopOn} onchange={() => { if (view !== "tiles") redrawSheet(); }} />
+        <input type="checkbox" bind:checked={loopOn} onchange={() => { if (!isSheetHidden(view, isOud)) redrawSheet(); }} />
         Loop A-B
       </label>
       <select
         bind:value={loopA}
-        onchange={() => { if (loopA > loopB) loopB = loopA; if (view !== "tiles") redrawSheet(); }}
+        onchange={() => { if (loopA > loopB) loopB = loopA; if (!isSheetHidden(view, isOud)) redrawSheet(); }}
         style="background:var(--well);border:1px solid var(--wire-2);border-radius:6px;padding:3px 6px;font-size:12px"
       >
         {#each Array.from({ length: song.bars }, (_, i) => i + 1) as b (b)}
@@ -1364,7 +1773,7 @@
       <span class="muted">to</span>
       <select
         bind:value={loopB}
-        onchange={() => { if (loopB < loopA) loopA = loopB; if (view !== "tiles") redrawSheet(); }}
+        onchange={() => { if (loopB < loopA) loopA = loopB; if (!isSheetHidden(view, isOud)) redrawSheet(); }}
         style="background:var(--well);border:1px solid var(--wire-2);border-radius:6px;padding:3px 6px;font-size:12px"
       >
         {#each Array.from({ length: song.bars }, (_, i) => i + 1) as b (b)}
@@ -1384,17 +1793,18 @@
           <span class="scrub-lbl">{scrubTimeText}</span>
         </div>
       {:else}
-        <div class="bar-strip">
+        <div class="bar-strip" style={`grid-template-columns:repeat(${song.bars}, minmax(0, 1fr))`}>
           {#each Array.from({ length: song.bars }, (_, i) => i + 1) as b (b)}
-            {@const ch = song.chords.find((c) => c.beat === (b - 1) * 4)}
+            {@const ch = song.chords.find((c) => Math.abs(c.beat - (b - 1) * beatsPerBar) < 0.05)}
             <button
               type="button"
               class="bar-cell"
               class:cur={curBarDisplay === b}
               class:in-loop={loopOn && b >= loopA && b <= loopB}
               onclick={() => jumpToBar(b)}
+              title={ch ? `Bar ${b} · ${ch.label}` : `Bar ${b}`}
             >
-              <span>{b}{ch ? ` · ${ch.label}` : ""}</span>
+              <span>{isOud ? b : `${b}${ch ? ` · ${ch.label}` : ""}`}</span>
             </button>
           {/each}
         </div>
@@ -1425,15 +1835,25 @@
         {/if}
       </span>
       <div class="mic-hud">
-        <span>{midiDeviceName ? `MIDI: ${midiDeviceName}` : micEnabled ? `Mic live · ${micHeard}` : micHeard}</span>
+        {#if isOud && micEnabled && oudMicLabel && oudMicCents !== null}
+          <span
+            class="intonation-chip"
+            class:in-tune={Math.abs(oudMicCents) <= 8}
+            class:near-tune={Math.abs(oudMicCents) > 8}
+          >
+            Mic live · {oudMicLabel} ({oudMicCents >= 0 ? `+${oudMicCents}` : oudMicCents}¢)
+          </span>
+        {:else}
+          <span>{midiDeviceName && !isOud ? `MIDI: ${midiDeviceName}` : micEnabled ? `Mic live · ${micHeard}` : micHeard}</span>
+        {/if}
         <div class="mic-meter"><div class="mic-fill" style={`width:${micLevelPct}%`}></div></div>
         <span>{hitsCount}/{totalActiveCount} · {totalActiveCount ? Math.round((hitsCount / totalActiveCount) * 100) : 0}%</span>
       </div>
     </div>
 
     <div class="stage-card">
-      <div class="sheet-wrap" hidden={view === "tiles"}>
-        {#if song.bars > 8}
+      <div class="sheet-wrap" hidden={isSheetHidden(view, isOud)}>
+        {#if isOud || song.bars > 8}
           <div class="sheet-pager">
             <span>{sheetRangeLabel}</span>
             <div class="btns">
@@ -1447,45 +1867,71 @@
         </div>
       </div>
 
-      <div class="canvas-wrap" class:compact={view === "split"} class:keys-only={view === "sheet"}>
-        <canvas
-          bind:this={canvasEl}
-          onpointerdown={onCanvasPointerDown}
-          onpointerup={() => { if (userPedalDown) setUserPedal(false); }}
-        ></canvas>
-      </div>
-
-      {#if showPedal}
-        <div class="pedal-dock">
-          <div class="pedal-meta">
-            <span>Sustain pedal (Damper)</span>
-            <span style={`color:${pedalDownVisual ? "var(--go)" : pedalCueVisual ? "var(--wait)" : "var(--mist)"}`}>
-              {pedalDownVisual ? "DAMPER OPEN (SUSTAINING)" : pedalCueVisual ? "PRESS PEDAL NOW (Shift)" : "RELEASED"}
-            </span>
-          </div>
-          <button
-            type="button"
-            class="pedal-btn"
-            class:down={pedalDownVisual}
-            class:cue={pedalCueVisual && !pedalDownVisual}
-            onpointerdown={(e) => { e.preventDefault(); setUserPedal(true); }}
-            onpointerup={() => setUserPedal(false)}
-            onpointerleave={() => { if (userPedalDown) setUserPedal(false); }}
-          >
-            Sustain Pedal · <kbd>Shift</kbd>
-          </button>
-          <span class="muted mono" style="font-size:11.5px">Re-pedal on chord changes</span>
+      {#if isOud}
+        {#if view !== "sheet"}
+          <OudNeck
+            maqam={song.maqam || ""}
+            {showScaleGuide}
+            showNotes={showNames}
+            waitNote={oudWaitNote}
+            listenNote={oudListenNote}
+            nextNote={oudNextNote}
+            pluckedPos={oudPluckedPos}
+            onPluckStart={handleOudNeckPluckStart}
+            onPluckEnd={handleOudNeckPluckEnd}
+          />
+        {/if}
+      {:else}
+        <div class="canvas-wrap" class:compact={view === "split"} class:keys-only={view === "sheet"}>
+          <canvas
+            bind:this={canvasEl}
+            onpointerdown={onCanvasPointerDown}
+            onpointerup={() => { if (userPedalDown) setUserPedal(false); }}
+          ></canvas>
         </div>
+
+        {#if showPedal}
+          <div class="pedal-dock">
+            <div class="pedal-meta">
+              <span>Sustain pedal (Damper)</span>
+              <span style={`color:${pedalDownVisual ? "var(--go)" : pedalCueVisual ? "var(--wait)" : "var(--mist)"}`}>
+                {pedalDownVisual ? "DAMPER OPEN (SUSTAINING)" : pedalCueVisual ? "PRESS PEDAL NOW (Shift)" : "RELEASED"}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="pedal-btn"
+              class:down={pedalDownVisual}
+              class:cue={pedalCueVisual && !pedalDownVisual}
+              onpointerdown={(e) => { e.preventDefault(); setUserPedal(true); }}
+              onpointerup={() => setUserPedal(false)}
+              onpointerleave={() => { if (userPedalDown) setUserPedal(false); }}
+            >
+              Sustain Pedal · <kbd>Shift</kbd>
+            </button>
+            <span class="muted mono" style="font-size:11.5px">Re-pedal on chord changes</span>
+          </div>
+        {/if}
       {/if}
 
       <div class="stage-foot">
-        <div class="legend">
-          <span><span class="sw" style="background:var(--rh)"></span>Right hand</span>
-          <span><span class="sw" style="background:var(--lh)"></span>Left hand</span>
-          <span><span class="sw" style="background:var(--ped)"></span>Sustain pedal</span>
-          <span><span class="sw" style="background:var(--go)"></span>Hit</span>
-        </div>
-        <span>Click keys, press A-K, hold Shift for sustain pedal, or tap Enter for continuous flow.</span>
+        {#if isOud}
+          <div class="legend">
+            <span><span class="sw" style="background:var(--wait)"></span>Target note</span>
+            <span><span class="sw" style="background:var(--go)"></span>Hit / Plucked</span>
+            <span><span class="sw" style="background:var(--rh)"></span>Listen active</span>
+            <span><span class="sw" style="background:var(--accent)"></span>Quarter-tone tick</span>
+          </div>
+          <span>Tap fingerboard or use live mic · Space to Play/Pause · Enter to advance</span>
+        {:else}
+          <div class="legend">
+            <span><span class="sw" style="background:var(--rh)"></span>Right hand</span>
+            <span><span class="sw" style="background:var(--lh)"></span>Left hand</span>
+            <span><span class="sw" style="background:var(--ped)"></span>Sustain pedal</span>
+            <span><span class="sw" style="background:var(--go)"></span>Hit</span>
+          </div>
+          <span>Click keys, press A-K, hold Shift for sustain pedal, or tap Enter for continuous flow.</span>
+        {/if}
       </div>
     </div>
   {/if}

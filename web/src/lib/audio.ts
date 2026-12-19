@@ -1,9 +1,23 @@
 import { Soundfont, SplendidGrandPiano } from "smplr";
+import {
+  OUD_SAMPLE_MAP,
+  getOudSustainMode,
+  isOudSynthReady,
+  loadOudSynth,
+  playOudSynthNote,
+  setOudSustainMode,
+  startHeldOudPluck,
+  stopAllOudSynth,
+  stopHeldOudPluck,
+  type OudSustainMode
+} from "./oud-synth";
+
+export { getOudSustainMode, setOudSustainMode, type OudSustainMode };
 
 export interface InstrumentOption {
   id: string;
   name: string;
-  kind: "splendid" | "sf";
+  kind: "splendid" | "sf" | "oud-synth";
   sf?: string;
 }
 
@@ -17,7 +31,7 @@ export const INSTRUMENTS: InstrumentOption[] = [
   { id: "strings", name: "Warm Strings", kind: "sf", sf: "string_ensemble_1" },
   { id: "celesta", name: "Celesta / Music Box", kind: "sf", sf: "celesta" },
   { id: "marimba", name: "Concert Marimba", kind: "sf", sf: "marimba" },
-  { id: "nylon", name: "Acoustic Plucked (Oud preview)", kind: "sf", sf: "acoustic_guitar_nylon" }
+  { id: "oud", name: "Arabic Oud (Studio Sampled)", kind: "oud-synth" }
 ];
 
 // 26 strategically spaced MP-layer samples across the 88-key range (max +/-2 semitone shift).
@@ -116,6 +130,7 @@ export async function unlockAudio(): Promise<boolean> {
 }
 
 export function isInstrumentReady(id: string): boolean {
+  if (id === "oud") return isOudSynthReady();
   return loaded.has(id);
 }
 
@@ -124,6 +139,24 @@ export async function loadInstrument(
   onProgress?: (p: AudioProgress) => void
 ): Promise<LoadedInst | null> {
   const info = INSTRUMENTS.find((i) => i.id === id) || INSTRUMENTS[0];
+  if (info.kind === "oud-synth") {
+    const ctx = ensureAudioCtx();
+    const total = OUD_SAMPLE_MAP.length;
+    if (isOudSynthReady()) {
+      onProgress?.({ status: "hd", pct: 100, loadedFiles: total, totalFiles: total, loadMs: 0 });
+      return null;
+    }
+    const t0 = performance.now();
+    onProgress?.({ status: "loading", pct: 8, loadedFiles: 0, totalFiles: total });
+    await loadOudSynth(ctx, (done, tot) => {
+      const pct = Math.min(96, Math.max(8, Math.round((done / tot) * 94)));
+      onProgress?.({ status: "loading", pct, loadedFiles: done, totalFiles: tot });
+    });
+    const loadMs = Math.round(performance.now() - t0);
+    onProgress?.({ status: "hd", pct: 100, loadedFiles: total, totalFiles: total, loadMs });
+    return null;
+  }
+
   const existing = loaded.get(info.id);
   if (existing) {
     onProgress?.({
@@ -236,8 +269,14 @@ export function playNoteSound(
   durSec = 0.7,
   velocity = 92,
   pedaled = false,
-  delaySec = 0
+  delaySec = 0,
+  preferredCourse?: number
 ) {
+  if (instId === "oud") {
+    const ctx = ensureAudioCtx();
+    playOudSynthNote(ctx, midi, durSec, velocity, delaySec, undefined, preferredCourse);
+    return;
+  }
   const entry = loaded.get(instId);
   if (!entry) return;
   const ctx = ensureAudioCtx();
@@ -291,7 +330,20 @@ export function releaseDamperPedalAudio() {
   for (const k of keep) sustainedStops.push(k);
 }
 
+export function startHeldOudSound(midi: number, courseIdx: number) {
+  const ctx = ensureAudioCtx();
+  startHeldOudPluck(ctx, midi, courseIdx);
+}
+
+export function stopHeldOudSound() {
+  stopHeldOudPluck(audioCtx);
+}
+
 export function stopAllAudio(instId: string) {
+  if (instId === "oud") {
+    stopAllOudSynth(audioCtx);
+    return;
+  }
   while (sustainedStops.length) {
     const item = sustainedStops.pop()!;
     try {

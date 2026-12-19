@@ -355,3 +355,118 @@ h2 { font: 600 15.5px/1.3 var(--sans); letter-spacing: -0.012em; margin: 0; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(217, 155, 78, 0.22); }
   50% { box-shadow: 0 0 0 4px rgba(217, 155, 78, 0.04); }
 }
+
+/* Oud studio pills, live cents intonation chip, and fretless neck */
+.oud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--well);
+  border: 1px solid var(--wire-2);
+  font: 500 11.5px/1 var(--mono);
+  color: var(--haze);
+  white-space: nowrap;
+}
+.oud-pill b { color: var(--accent-hi); font-weight: 600; }
+
+.intonation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font: 600 12px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--wire-2);
+  background: var(--surface);
+  color: var(--haze);
+  white-space: nowrap;
+}
+.intonation-chip.in-tune {
+  color: var(--go);
+  border-color: rgba(110, 231, 183, 0.42);
+  background: rgba(110, 231, 183, 0.1);
+}
+.intonation-chip.near-tune {
+  color: var(--wait);
+  border-color: rgba(243, 201, 105, 0.42);
+  background: rgba(243, 201, 105, 0.1);
+}
+
+.oud-neck-shell {
+  position: relative;
+  background: linear-gradient(180deg, #101110 0%, #090a09 100%);
+  padding: 14px 16px 16px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.oud-neck-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--mist);
+}
+.oud-neck-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 11.5px/1 var(--mono);
+  color: var(--haze);
+}
+.oud-neck-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: var(--r-m);
+  border: 1px solid var(--wire-2);
+  background: #0b0a09;
+  box-shadow: inset 0 1px 0 rgba(244, 239, 230, 0.05), 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.oud-neck-svg {
+  display: block;
+  width: 100%;
+  min-width: 720px;
+  height: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+@keyframes neckWaitPulse {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(1.18); opacity: 0.35; }
+}
+.neck-wait-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: neckWaitPulse 1.35s var(--ease) infinite;
+}
+.neck-open-btn { cursor: pointer; }
+.neck-open-btn:hover rect { fill: #24211c; stroke: rgba(234, 180, 100, 0.55); }
+
+a.lesson.clickable {
+  transition: transform 0.14s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
+  cursor: pointer;
+}
+a.lesson.clickable:hover {
+  background: var(--surface-2);
+  border-color: var(--wire-3);
+  transform: translateY(-1px);
+}
+.lesson-foot {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 500 11.5px/1 var(--mono);
+  color: var(--accent-hi);
+}
+
+@media (max-width: 880px) {
+  .oud-neck-shell { padding: 10px 10px 12px; }
+}

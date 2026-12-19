@@ -41,6 +41,7 @@ type SongMastery struct {
 	LH       int    `json:"lh"`
 	Both     int    `json:"both"`
 	Pedal    int    `json:"pedal"`
+	Oud      int    `json:"oud,omitempty"`
 	TopSpeed int    `json:"topSpeed"`
 }
 
@@ -443,6 +444,9 @@ FROM practice_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`, us
 		}
 		if strings.HasPrefix(p.Hand, "Both") && p.AccuracyPct > m.Both {
 			m.Both = p.AccuracyPct
+		}
+		if strings.EqualFold(p.Hand, "Oud") && p.AccuracyPct > m.Oud {
+			m.Oud = p.AccuracyPct
 		}
 		if p.Pedal && p.AccuracyPct > m.Pedal {
 			m.Pedal = p.AccuracyPct

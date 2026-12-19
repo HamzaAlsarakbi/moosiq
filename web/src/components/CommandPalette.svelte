@@ -19,11 +19,19 @@
 
   const items = $derived.by(() => {
     const base: { title: string; sub: string; href: string }[] = [
-      ...songs.map((s) => ({ title: s.title, sub: "Piano Tiles", href: `#/play/${s.slug}?view=tiles` })),
-      ...songs.map((s) => ({ title: `${s.title} · Sheet`, sub: "Sheet Music", href: `#/play/${s.slug}?view=sheet` })),
+      ...songs.map((s) => ({
+        title: s.title,
+        sub: s.instrument === "oud" ? "Oud Studio" : "Piano Tiles",
+        href: s.instrument === "oud" ? `#/play/${s.slug}?view=split` : `#/play/${s.slug}?view=tiles`
+      })),
+      ...songs.map((s) => ({
+        title: `${s.title} · Sheet`,
+        sub: s.instrument === "oud" ? "Oud Sheet" : "Sheet Music",
+        href: `#/play/${s.slug}?view=sheet`
+      })),
       { title: "Songs library", sub: "Screen", href: "#/" },
       { title: "Practice history", sub: "Screen", href: "#/history" },
-      { title: "Courses · Piano & Oud", sub: "Roadmap", href: "#/learn" },
+      { title: "Courses · Piano & Oud", sub: "Tracks", href: "#/learn" },
       ...(isOperator ? [{ title: "Operator · Users & storage", sub: "Admin", href: "#/operator" }] : []),
       { title: "Passkeys & MCP", sub: "Settings", href: "#/settings" }
     ];

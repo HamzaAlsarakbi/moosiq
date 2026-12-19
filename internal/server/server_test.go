@@ -660,3 +660,131 @@ CREATE TABLE passkeys (
 		t.Fatalf("expected 401 for mismatched handle after backfill, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOudBuiltinsCustomUploadAndMasteryHistory(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	u, err := st.EnsureSystemUser("hamza", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := st.CreateDeviceToken(u.ID, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Seeded built-ins include all 10 oud songs via GET /api/songs and GET /api/songs/{slug}.
+	req := httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/songs, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var songs []store.SongSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &songs); err != nil {
+		t.Fatal(err)
+	}
+	oudSlugs := map[string]bool{}
+	for _, s := range songs {
+		if s.Instrument == "oud" {
+			oudSlugs[s.Slug] = true
+		}
+	}
+	if len(oudSlugs) != 10 {
+		t.Fatalf("expected 10 seeded oud songs, got %d (%v)", len(oudSlugs), oudSlugs)
+	}
+
+	for _, slug := range []string{"al-rozana", "bint-el-shalabiya", "lamma-bada-yatathanna", "maqam-sikah-drill"} {
+		req = httptest.NewRequest(http.MethodGet, "/api/songs/"+slug, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for builtin oud song %s, got %d", slug, rec.Code)
+		}
+	}
+
+	// 2. Upload custom oud song with fractional quarter-tone MIDI values (51.5, 63.5) and verify exact round-trip.
+	customOud := map[string]any{
+		"slug":       "custom-bayati-etude",
+		"title":      "Custom Bayati Etude",
+		"artist":     "Traditional",
+		"folder":     "Traditional Arabic",
+		"instrument": "oud",
+		"source":     "CLI · upload",
+		"keySig":     "Bayati on D",
+		"maqam":      "Bayati (D)",
+		"timeSig":    "4/4",
+		"bpm":        80,
+		"bars":       2,
+		"notes": [][]any{
+			{0, 1, 50, 1, 92, "D3", 2},
+			{1, 1, 51.5, 1, 90, "Ed3", 2},
+			{2, 1, 53, 1, 90, "F3", 2},
+			{3, 1, 63.5, 1, 94, "Ed4", 0},
+		},
+	}
+	raw, _ := json.Marshal(customOud)
+	req = httptest.NewRequest(http.MethodPost, "/api/songs", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on custom oud upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/custom-bayati-etude", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on custom oud fetch, got %d", rec.Code)
+	}
+	var fetched map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &fetched); err != nil {
+		t.Fatal(err)
+	}
+	notes, _ := fetched["notes"].([]any)
+	if len(notes) != 4 {
+		t.Fatalf("expected 4 notes round-tripped, got %d", len(notes))
+	}
+	n1, _ := notes[1].([]any)
+	n3, _ := notes[3].([]any)
+	if n1[2] != 51.5 || n3[2] != 63.5 {
+		t.Fatalf("expected exact fractional MIDI 51.5 and 63.5, got %v and %v", n1[2], n3[2])
+	}
+
+	// 3. Logging an oud practice session populates SongMastery.Oud in GET /api/history.
+	histBody := `{"slug":"al-rozana","song":"Al Rozana","mode":"Train","hand":"Oud","pedal":false,"speed":100,"acc":94,"notes_hit":36,"notes_total":38,"inst":"Arabic Oud (Studio Sampled)","duration_sec":180}`
+	req = httptest.NewRequest(http.MethodPost, "/api/history", bytes.NewBufferString(histBody))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on oud practice log, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/history", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on history fetch, got %d", rec.Code)
+	}
+	var h store.HistorySummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil {
+		t.Fatal(err)
+	}
+	foundOud := false
+	for _, m := range h.Mastery {
+		if m.Slug == "al-rozana" {
+			foundOud = true
+			if m.Oud != 94 {
+				t.Fatalf("expected SongMastery.Oud == 94, got %+v", m)
+			}
+		}
+	}
+	if !foundOud {
+		t.Fatalf("expected al-rozana in mastery list, got %+v", h.Mastery)
+	}
+}

@@ -17,10 +17,11 @@
   let instrument = $state<"piano" | "oud">("piano");
   let closedFolders = $state<Set<string>>(new Set());
 
+  const filteredSongs = $derived(songs.filter((s) => s.instrument === instrument));
+
   const grouped = $derived.by(() => {
     const map = new Map<string, SongSummary[]>();
-    for (const s of songs) {
-      if (s.instrument !== instrument) continue;
+    for (const s of filteredSongs) {
       const arr = map.get(s.folder) || [];
       arr.push(s);
       map.set(s.folder, arr);
@@ -41,23 +42,28 @@
     return `${(n / 1048576).toFixed(1)} MB`;
   }
 
-  const firstSongSlug = $derived(songs[0]?.slug || "moonlight-sonata-1");
+  const firstSongSlug = $derived(
+    filteredSongs[0]?.slug || (instrument === "oud" ? "al-rozana" : "moonlight-sonata-1")
+  );
+  const resumeHref = $derived(
+    instrument === "oud"
+      ? `#/play/${firstSongSlug}?view=split`
+      : `#/play/${firstSongSlug}?view=tiles`
+  );
 </script>
 
 <div class="wrap">
   <div class="head">
     <div class="h1-row">
       <h1>Songs</h1>
-      <InfoTip text="Pick any song to open falling piano tiles or engraved sheet music. Transcribe new MP3s in your AI chat and publish directly to moosiq via MCP." />
+      <InfoTip text="Pick any song to practice with falling piano tiles, an interactive fretless Arabic oud fingerboard, or engraved sheet music. Publish new pieces via MCP." />
     </div>
     <div class="btns">
       <div class="seg" role="group" aria-label="Instrument">
         <button type="button" class:on={instrument === "piano"} onclick={() => (instrument = "piano")}>Piano</button>
-        <button type="button" class:on={instrument === "oud"} onclick={() => (instrument = "oud")}>
-          Oud <span class="tag lh" style="margin-left:3px">Later</span>
-        </button>
+        <button type="button" class:on={instrument === "oud"} onclick={() => (instrument = "oud")}>Oud</button>
       </div>
-      <a class="btn go" href={`#/play/${firstSongSlug}?view=tiles`}>
+      <a class="btn go" href={resumeHref}>
         <svg class="ic" viewBox="0 0 16 16"><path d="M4.8 3.2v9.6l7.8-4.8z" /></svg>
         Resume practice
       </a>
@@ -79,16 +85,7 @@
   </div>
 
   <div class="shelf">
-    {#if instrument === "oud"}
-      <div style="padding:38px 24px;text-align:center;display:grid;gap:10px;justify-items:center">
-        <span class="tag lh">Planned · Phase 3</span>
-        <h2>Oud repertoire &amp; maqam studies</h2>
-        <p class="muted" style="max-width:46ch;margin:0;font-size:13.5px">
-          Arabic oud pieces, microtonal quarter-tone pitch detection, and interactive fret/position guides will live right beside your piano library.
-        </p>
-        <a class="btn sm" href="#/learn">View Oud roadmap</a>
-      </div>
-    {:else if grouped.length === 0}
+    {#if grouped.length === 0}
       <div style="padding:36px 24px;text-align:center" class="muted">No songs in this view yet.</div>
     {:else}
       {#each grouped as [folderName, items] (folderName)}
@@ -103,10 +100,11 @@
           <div class="fbody">
             <div>
               {#each items as s (s.slug)}
+                {@const primaryHref = s.instrument === "oud" ? `#/play/${s.slug}?view=split` : `#/play/${s.slug}?view=tiles`}
                 <div class="row">
                   <div>
                     <div class="song-title">
-                      <a href={`#/play/${s.slug}?view=tiles`}>{s.title}</a>
+                      <a href={primaryHref}>{s.title}</a>
                       <span class="tag" class:rh={s.source.startsWith("MCP")}>{s.source}</span>
                     </div>
                     <div class="song-sub">
@@ -120,14 +118,19 @@
                     <span class="mini-bar"><i style={`width:${s.bestAcc}%`}></i></span>
                   </div>
                   <div class="row-actions">
-                    <a class="btn sm" href={`#/play/${s.slug}?view=tiles`}>
-                      <svg class="ic" viewBox="0 0 16 16"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.2" /><path d="M2.2 9.5h11.6M5.8 9.5v4.3M10.2 9.5v4.3M5.4 4.2v3M9.6 3.6v3.8" /></svg>
-                      Tiles
-                    </a>
-                    <a class="btn sm quiet" href={`#/play/${s.slug}?view=sheet`}>
-                      <svg class="ic" viewBox="0 0 16 16"><path d="M2.2 4.5h11.6M2.2 7.5h11.6M2.2 10.5h11.6M2.2 13.5h11.6" /><circle cx="6.2" cy="10.5" r="1.4" /><path d="M7.6 10.5V4.5" /></svg>
-                      Sheet
-                    </a>
+                    {#if s.instrument === "oud"}
+                      <a class="btn sm" href={`#/play/${s.slug}?view=split`}>Neck &amp; Sheet</a>
+                      <a class="btn sm quiet" href={`#/play/${s.slug}?view=sheet`}>Sheet</a>
+                    {:else}
+                      <a class="btn sm" href={`#/play/${s.slug}?view=tiles`}>
+                        <svg class="ic" viewBox="0 0 16 16"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.2" /><path d="M2.2 9.5h11.6M5.8 9.5v4.3M10.2 9.5v4.3M5.4 4.2v3M9.6 3.6v3.8" /></svg>
+                        Tiles
+                      </a>
+                      <a class="btn sm quiet" href={`#/play/${s.slug}?view=sheet`}>
+                        <svg class="ic" viewBox="0 0 16 16"><path d="M2.2 4.5h11.6M2.2 7.5h11.6M2.2 10.5h11.6M2.2 13.5h11.6" /><circle cx="6.2" cy="10.5" r="1.4" /><path d="M7.6 10.5V4.5" /></svg>
+                        Sheet
+                      </a>
+                    {/if}
                   </div>
                 </div>
               {/each}

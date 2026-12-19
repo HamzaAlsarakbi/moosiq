@@ -171,6 +171,7 @@ export async function fetchSong(slug: string): Promise<SongPayload> {
     hand: tuple[3] === 1 || tuple[3] === "R" ? "R" : "L",
     vel: Number(tuple[4] ?? 84),
     sp: String(tuple[5] ?? ""),
+    course: tuple[6] !== undefined && tuple[6] !== null ? Number(tuple[6]) : undefined,
     hit: false,
     played: false
   }));
@@ -183,6 +184,8 @@ export async function fetchSong(slug: string): Promise<SongPayload> {
     source: raw.source || "",
     keySig: raw.keySig || "",
     vfKey: raw.vfKey || "",
+    timeSig: raw.timeSig || undefined,
+    maqam: raw.maqam || undefined,
     bpm: Number(raw.bpm || 90),
     tempoMap: raw.tempoMap,
     dynamics: raw.dynamics || [],

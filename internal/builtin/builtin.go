@@ -20,6 +20,8 @@ type Song struct {
 	Source     string      `json:"source"`
 	KeySig     string      `json:"keySig"`
 	VFKey      string      `json:"vfKey,omitempty"`
+	TimeSig    string      `json:"timeSig,omitempty"`
+	Maqam      string      `json:"maqam,omitempty"`
 	BPM        float64     `json:"bpm"`
 	TempoMap   [][]float64 `json:"tempoMap,omitempty"`
 	Dynamics   []Dynamic   `json:"dynamics,omitempty"`
@@ -73,10 +75,20 @@ func Load() ([]Entry, error) {
 		out = append(out, Entry{Song: s, Raw: raw})
 	}
 	order := map[string]int{
-		"moonlight-sonata-1": 0,
-		"cornfield-chase":    1,
-		"clair-de-lune":      2,
-		"nuvole-bianche":     3,
+		"moonlight-sonata-1":    0,
+		"cornfield-chase":       1,
+		"clair-de-lune":         2,
+		"nuvole-bianche":        3,
+		"al-rozana":             10,
+		"bint-el-shalabiya":     11,
+		"fog-el-nakhel":         12,
+		"lamma-bada-yatathanna": 13,
+		"longa-farahfaza":       14,
+		"maqam-bayati-drill":    20,
+		"maqam-rast-drill":      21,
+		"maqam-sikah-drill":     22,
+		"maqam-hijaz-drill":     23,
+		"maqam-nahawand-drill":  24,
 	}
 	sort.Slice(out, func(i, j int) bool {
 		oi, okI := order[out[i].Song.Slug]

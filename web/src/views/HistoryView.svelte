@@ -106,16 +106,22 @@
           <span class="mono muted" style="font-size:11.5px">Best clean runs</span>
         </div>
         {#each data.mastery as m (m.slug)}
+          {@const isOudOnly = (m.oud ?? 0) > 0 && m.rh === 0 && m.lh === 0 && m.both === 0 && m.pedal === 0}
           <div class="mastery-row">
             <div class="mastery-top">
-              <a href={`#/play/${m.slug}?view=tiles`} style="font-weight:600">{m.title}</a>
+              <a href={isOudOnly ? `#/play/${m.slug}?view=split` : `#/play/${m.slug}?view=tiles`} style="font-weight:600">{m.title}</a>
               <span class="mono" style="color:var(--go);font-size:12.5px">{m.topSpeed || 100}% BPM</span>
             </div>
             <div class="mastery-pills">
-              <span class="mpill">RH <b>{m.rh}%</b></span>
-              <span class="mpill">LH <b>{m.lh}%</b></span>
-              <span class="mpill">Both <b>{m.both}%</b></span>
-              <span class="mpill" style="border-color:rgba(217,155,78,.35)">Pedal <b>{m.pedal}%</b></span>
+              {#if (m.oud ?? 0) > 0}
+                <span class="mpill" style="border-color:rgba(224,123,83,.45)">Oud <b>{m.oud}%</b></span>
+              {/if}
+              {#if !isOudOnly}
+                <span class="mpill">RH <b>{m.rh}%</b></span>
+                <span class="mpill">LH <b>{m.lh}%</b></span>
+                <span class="mpill">Both <b>{m.both}%</b></span>
+                <span class="mpill" style="border-color:rgba(217,155,78,.35)">Pedal <b>{m.pedal}%</b></span>
+              {/if}
             </div>
           </div>
         {:else}
@@ -130,7 +136,7 @@
         <div class="row">
           <div>
             <div class="song-title">
-              <a href={`#/play/${h.slug}?view=tiles`}>{h.song}</a>
+              <a href={h.hand === "Oud" ? `#/play/${h.slug}?view=split` : `#/play/${h.slug}?view=tiles`}>{h.song}</a>
               <span class="tag">{h.mode}</span>
             </div>
             <div class="song-sub">{h.inst} · {h.hand}{h.pedal ? " + Pedal" : ""} · {h.speed}% speed</div>
