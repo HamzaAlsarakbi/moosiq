@@ -110,6 +110,19 @@ func (c *challengeStore) Take(id string) (pendingChallenge, bool) {
 	return p, true
 }
 
+func (c *challengeStore) PurgeUser(userID int64) {
+	if userID == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, v := range c.data {
+		if v.userID == userID {
+			delete(c.data, k)
+		}
+	}
+}
+
 func decodeCredentials(keys []store.Passkey) []webauthn.Credential {
 	var out []webauthn.Credential
 	for _, k := range keys {

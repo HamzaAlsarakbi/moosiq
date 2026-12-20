@@ -212,3 +212,13 @@ export const createReset = (username: string) =>
     method: "POST",
     body: JSON.stringify({ username })
   });
+export const deleteUser = (username: string, opts?: { transferSongs?: boolean }) =>
+  req<{
+    ok: boolean;
+    username: string;
+    songs_deleted: number;
+    songs_transferred: number;
+    invites_revoked: number;
+  }>(`/api/operator/users/${encodeURIComponent(username)}${opts?.transferSongs ? "?songs=transfer" : ""}`, {
+    method: "DELETE"
+  });

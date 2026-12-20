@@ -115,6 +115,32 @@ func main() {
 		}
 		fmt.Println(tok)
 
+	case "delete-user":
+		fs := flag.NewFlagSet("delete-user", flag.ExitOnError)
+		userName := fs.String("user", "", "username")
+		transferTo := fs.String("transfer-to", "", "username to receive uploaded songs")
+		_ = fs.Parse(os.Args[1:])
+		if strings.TrimSpace(*userName) == "" {
+			log.Fatal("delete-user requires --user <username>")
+		}
+		var transferID int64
+		if dst := strings.TrimSpace(*transferTo); dst != "" {
+			u, err := st.GetUserByUsername(dst)
+			if err != nil {
+				log.Fatalf("find transfer target %q: %v", dst, err)
+			}
+			transferID = u.ID
+		}
+		res, err := st.DeleteUser(*userName, store.DeleteUserOptions{
+			TransferSongsToUserID: transferID,
+			RevokeOpenInvites:     true,
+		})
+		if err != nil {
+			log.Fatalf("delete user %q: %v", *userName, err)
+		}
+		fmt.Printf("Deleted user %s (songs deleted: %d, songs transferred: %d, blobs removed: %d, invites revoked: %d)\n",
+			res.Username, res.SongsDeleted, res.SongsTransferred, res.BlobsRemoved, res.InvitesRevoked)
+
 	case "serve":
 		dist, err := webui.Dist()
 		if err != nil {
@@ -153,6 +179,6 @@ func main() {
 		_ = httpSrv.Shutdown(ctx)
 
 	default:
-		log.Fatalf("unknown command %q (expected serve, bootstrap, invite, reset, token, healthcheck)", cmd)
+		log.Fatalf("unknown command %q (expected serve, bootstrap, invite, reset, token, delete-user, healthcheck)", cmd)
 	}
 }

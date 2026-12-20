@@ -267,7 +267,7 @@
     {:else if route.path === "learn"}
       <CoursesView songs={courseSongs} />
     {:else if route.path === "operator" && user.operator}
-      <OperatorView onToast={showToast} />
+      <OperatorView currentUsername={user.username} onToast={showToast} />
     {:else if route.path === "settings"}
       <SettingsView {publicUrl} demo={demoMode} onToast={showToast} />
     {:else}

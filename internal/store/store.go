@@ -18,10 +18,12 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("already exists")
-	ErrInvalid  = errors.New("invalid input")
-	ErrLastKey  = errors.New("cannot remove last passkey")
+	ErrNotFound      = errors.New("not found")
+	ErrConflict      = errors.New("already exists")
+	ErrInvalid       = errors.New("invalid input")
+	ErrLastKey       = errors.New("cannot remove last passkey")
+	ErrProtectedUser = errors.New("system user cannot be deleted")
+	ErrLastOperator  = errors.New("cannot delete last operator")
 
 	slugRe     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 	usernameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$`)
@@ -106,6 +108,20 @@ type UserOverview struct {
 	StoredBytes int64     `json:"stored_bytes"`
 	PracticeMin int       `json:"practice_min"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
+}
+
+type DeleteUserOptions struct {
+	TransferSongsToUserID int64 // 0 = delete non-builtin songs and GC unreferenced blobs
+	RevokeOpenInvites     bool
+}
+
+type DeleteUserResult struct {
+	DeletedUserID    int64
+	Username         string
+	SongsDeleted     int
+	SongsTransferred int
+	BlobsRemoved     int
+	InvitesRevoked   int
 }
 
 func Open(dataDir string) (*Store, error) {
@@ -848,6 +864,149 @@ func (s *Store) PollCLILogin(poll string) (status, token string, err error) {
 	return "ok", issued.String, nil
 }
 
+func (s *Store) DeleteUser(username string, opts DeleteUserOptions) (DeleteUserResult, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" {
+		return DeleteUserResult{}, ErrNotFound
+	}
+	if username == "moosiq" {
+		return DeleteUserResult{}, ErrProtectedUser
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return DeleteUserResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var targetID int64
+	var targetUsername string
+	var isOp int
+	err = tx.QueryRow(`SELECT id, username, is_operator FROM users WHERE username = ?`, username).Scan(&targetID, &targetUsername, &isOp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeleteUserResult{}, ErrNotFound
+	}
+	if err != nil {
+		return DeleteUserResult{}, err
+	}
+
+	var builtinCount int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM songs WHERE owner_id = ? AND is_builtin = 1`, targetID).Scan(&builtinCount); err != nil {
+		return DeleteUserResult{}, err
+	}
+	if builtinCount > 0 {
+		return DeleteUserResult{}, ErrProtectedUser
+	}
+
+	if isOp == 1 {
+		var otherOps int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE is_operator = 1 AND id != ?`, targetID).Scan(&otherOps); err != nil {
+			return DeleteUserResult{}, err
+		}
+		if otherOps == 0 {
+			return DeleteUserResult{}, ErrLastOperator
+		}
+	}
+
+	res := DeleteUserResult{
+		DeletedUserID: targetID,
+		Username:      targetUsername,
+	}
+
+	var candidateSHAs []string
+	if opts.TransferSongsToUserID > 0 {
+		if opts.TransferSongsToUserID == targetID {
+			return DeleteUserResult{}, ErrInvalid
+		}
+		var dstExists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id = ?`, opts.TransferSongsToUserID).Scan(&dstExists); err != nil {
+			return DeleteUserResult{}, err
+		}
+		if dstExists == 0 {
+			return DeleteUserResult{}, ErrInvalid
+		}
+		upd, err := tx.Exec(`UPDATE songs SET owner_id = ? WHERE owner_id = ? AND is_builtin = 0`, opts.TransferSongsToUserID, targetID)
+		if err != nil {
+			return DeleteUserResult{}, err
+		}
+		n, _ := upd.RowsAffected()
+		res.SongsTransferred = int(n)
+		if _, err := tx.Exec(
+			`DELETE FROM song_shares WHERE user_id = ? AND song_id IN (SELECT id FROM songs WHERE owner_id = ?)`,
+			opts.TransferSongsToUserID, opts.TransferSongsToUserID,
+		); err != nil {
+			return DeleteUserResult{}, err
+		}
+	} else {
+		rows, err := tx.Query(`SELECT DISTINCT blob_sha256 FROM songs WHERE owner_id = ? AND is_builtin = 0`, targetID)
+		if err != nil {
+			return DeleteUserResult{}, err
+		}
+		for rows.Next() {
+			var sha string
+			if err := rows.Scan(&sha); err != nil {
+				_ = rows.Close()
+				return DeleteUserResult{}, err
+			}
+			candidateSHAs = append(candidateSHAs, sha)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return DeleteUserResult{}, err
+		}
+		_ = rows.Close()
+
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM songs WHERE owner_id = ? AND is_builtin = 0`, targetID).Scan(&res.SongsDeleted); err != nil {
+			return DeleteUserResult{}, err
+		}
+	}
+
+	if _, err := tx.Exec(`DELETE FROM cli_logins WHERE user_id = ?`, targetID); err != nil {
+		return DeleteUserResult{}, err
+	}
+	if opts.RevokeOpenInvites {
+		invRes, err := tx.Exec(`DELETE FROM invites WHERE created_by = ? AND used_at IS NULL`, targetUsername)
+		if err != nil {
+			return DeleteUserResult{}, err
+		}
+		n, _ := invRes.RowsAffected()
+		res.InvitesRevoked = int(n)
+	}
+
+	if _, err := tx.Exec(`DELETE FROM users WHERE id = ?`, targetID); err != nil {
+		return DeleteUserResult{}, err
+	}
+
+	var orphanSHAs []string
+	if opts.TransferSongsToUserID == 0 {
+		for _, sha := range candidateSHAs {
+			var refs int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM songs WHERE blob_sha256 = ?`, sha).Scan(&refs); err != nil {
+				return DeleteUserResult{}, err
+			}
+			if refs == 0 {
+				orphanSHAs = append(orphanSHAs, sha)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return DeleteUserResult{}, err
+	}
+
+	// Remove unreferenced blobs after commit; keep shard directories so concurrent uploads do not race with MkdirAll.
+	for _, sha := range orphanSHAs {
+		if len(sha) != 64 {
+			continue
+		}
+		if err := os.Remove(s.blobPath(sha)); err == nil {
+			res.BlobsRemoved++
+		}
+	}
+
+	return res, nil
+}
+
 func (s *Store) ListUsersOverview() ([]UserOverview, error) {
 	rows, err := s.db.Query(`
 SELECT u.username, u.is_operator, u.last_seen_at,
@@ -855,6 +1014,7 @@ SELECT u.username, u.is_operator, u.last_seen_at,
        COALESCE((SELECT SUM(s.size_bytes) FROM songs s WHERE s.owner_id = u.id AND s.is_builtin = 0), 0),
        COALESCE((SELECT SUM(p.duration_sec) FROM practice_sessions p WHERE p.user_id = u.id), 0)
 FROM users u
+WHERE u.username != 'moosiq'
 ORDER BY u.is_operator DESC, u.username ASC
 `)
 	if err != nil {

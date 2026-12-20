@@ -178,6 +178,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/operator/invites", s.requireOperator(s.handleOperatorCreateInvite))
 	s.mux.HandleFunc("DELETE /api/operator/invites/{code}", s.requireOperator(s.handleOperatorRevokeInvite))
 	s.mux.HandleFunc("POST /api/operator/resets", s.requireOperator(s.handleOperatorReset))
+	s.mux.HandleFunc("DELETE /api/operator/users/{username}", s.requireOperator(s.handleOperatorDeleteUser))
 
 	// SPA static files
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -695,6 +696,67 @@ func (s *Server) handleOperatorReset(w http.ResponseWriter, r *http.Request, u s
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"url":     s.cfg.PublicURL + "/#/reset/" + raw,
 		"expires": exp,
+	})
+}
+
+func (s *Server) handleOperatorDeleteUser(w http.ResponseWriter, r *http.Request, actor store.User) {
+	if s.cfg.DemoMode {
+		writeErr(w, http.StatusForbidden, "demo_mode", "Disabled on demo")
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
+	if target == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "Username is required")
+		return
+	}
+	if target == actor.Username {
+		writeErr(w, http.StatusBadRequest, "self_delete", "You cannot delete your own account")
+		return
+	}
+
+	var transferID int64
+	switch r.URL.Query().Get("songs") {
+	case "", "delete":
+		transferID = 0
+	case "transfer":
+		transferID = actor.ID
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid_option", "songs must be delete or transfer")
+		return
+	}
+
+	res, err := s.store.DeleteUser(target, store.DeleteUserOptions{
+		TransferSongsToUserID: transferID,
+		RevokeOpenInvites:     true,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "not_found", "User not found")
+		return
+	}
+	if errors.Is(err, store.ErrProtectedUser) {
+		writeErr(w, http.StatusBadRequest, "system_user", "System account cannot be deleted")
+		return
+	}
+	if errors.Is(err, store.ErrLastOperator) {
+		writeErr(w, http.StatusConflict, "last_operator", "Cannot delete the last operator")
+		return
+	}
+	if errors.Is(err, store.ErrInvalid) {
+		writeErr(w, http.StatusBadRequest, "invalid_request", "Invalid delete request")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error", "Could not delete user")
+		return
+	}
+
+	s.challenges.PurgeUser(res.DeletedUserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"username":          res.Username,
+		"songs_deleted":     res.SongsDeleted,
+		"songs_transferred": res.SongsTransferred,
+		"invites_revoked":   res.InvitesRevoked,
 	})
 }
 

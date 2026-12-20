@@ -1,9 +1,12 @@
 <script lang="ts">
   import InfoTip from "../components/InfoTip.svelte";
-  import { createInvite, createReset, deleteSong, fetchOperator, revokeInvite } from "../lib/api";
+  import { createInvite, createReset, deleteSong, deleteUser, fetchOperator, revokeInvite } from "../lib/api";
+  import { getUserDeleteState, matchesDeleteConfirmation, summarizeUserDeletion } from "../lib/operator";
   import type { OperatorOverview } from "../lib/types";
 
-  let { onToast }: { onToast: (m: string) => void } = $props();
+  type OverviewUser = OperatorOverview["users"][number];
+
+  let { currentUsername, onToast }: { currentUsername: string; onToast: (m: string) => void } = $props();
 
   let data = $state<OperatorOverview | null>(null);
   let err = $state("");
@@ -12,6 +15,19 @@
   let inviteModal = $state(false);
   let inviteFor = $state("");
   let createdInviteUrl = $state("");
+
+  let deleteTarget = $state<OverviewUser | null>(null);
+  let transferSongs = $state(false);
+  let confirmInput = $state("");
+  let deleting = $state(false);
+  let deleteErr = $state("");
+  let confirmInputEl = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    if (deleteTarget && confirmInputEl) {
+      confirmInputEl.focus();
+    }
+  });
 
   async function reload() {
     try {
@@ -40,11 +56,25 @@
     });
   });
 
+  const operatorCount = $derived.by(() => {
+    if (!data) return 0;
+    return data.users.filter((u) => u.operator).length;
+  });
+
+  const deleteSummary = $derived.by(() => {
+    if (!deleteTarget || !data) return null;
+    return summarizeUserDeletion(deleteTarget, data.songs, data.invites);
+  });
+
   function fmtBytes(n: number) {
     if (n < 1024) return `${n} B`;
     if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
     if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
     return `${(n / 1073741824).toFixed(1)} GB`;
+  }
+
+  function plural(n: number, singular: string, pluralWord?: string) {
+    return `${n} ${n === 1 ? singular : (pluralWord || `${singular}s`)}`;
   }
 
   function relTime(iso: string) {
@@ -95,6 +125,42 @@
       onToast(ex.message);
     }
   }
+
+  function openDeleteModal(u: OverviewUser) {
+    deleteTarget = u;
+    transferSongs = false;
+    confirmInput = "";
+    deleteErr = "";
+    deleting = false;
+  }
+
+  function closeDeleteModal() {
+    if (deleting) return;
+    deleteTarget = null;
+    deleteErr = "";
+  }
+
+  async function submitDeleteUser(e: Event) {
+    e.preventDefault();
+    if (!deleteTarget || deleting || !matchesDeleteConfirmation(confirmInput, deleteTarget.username)) return;
+    deleting = true;
+    deleteErr = "";
+    const targetUsername = deleteTarget.username;
+    try {
+      const res = await deleteUser(targetUsername, { transferSongs });
+      deleteTarget = null;
+      deleting = false;
+      if (res.songs_transferred > 0) {
+        onToast(`Deleted user ${targetUsername} and transferred ${plural(res.songs_transferred, "song")}`);
+      } else {
+        onToast(`Deleted user ${targetUsername}`);
+      }
+      await reload();
+    } catch (ex: any) {
+      deleteErr = ex?.message || "Could not delete user";
+      deleting = false;
+    }
+  }
 </script>
 
 <div class="wrap">
@@ -129,21 +195,33 @@
             <button type="button" class="sortb" class:on={sortCol === "stored_bytes"} onclick={() => setSort("stored_bytes")}>Storage</button>
             <button type="button" class="sortb" class:on={sortCol === "practice_min"} onclick={() => setSort("practice_min")}>Practice</button>
             <button type="button" class="sortb" class:on={sortCol === "last_seen_at"} onclick={() => setSort("last_seen_at")}>Last seen</button>
-            <span>Action</span>
+            <span class="tbl-head-actions">Actions</span>
           </div>
           {#each sortedUsers as u (u.username)}
+            {@const delState = getUserDeleteState(u, currentUsername, operatorCount, data.demo)}
+            {@const delTitle = delState.reason || `Delete ${u.username}`}
             <div class="tbl-row">
-              <div style="display:flex;align-items:center;gap:9px">
+              <div class="tbl-user">
                 <span class="av" style="background:var(--rh)">{u.username[0]?.toUpperCase()}</span>
                 <b>{u.username}</b>
                 {#if u.operator}<span class="tag brass">Admin</span>{/if}
+                {#if u.username === currentUsername}<span class="tag">You</span>{/if}
               </div>
               <div class="mono num">{u.songs}</div>
               <div class="mono num">{fmtBytes(u.stored_bytes)}</div>
               <div class="mono num muted">{Math.floor(u.practice_min / 60)}h {u.practice_min % 60}m</div>
               <div class="muted">{relTime(u.last_seen_at)}</div>
-              <div>
+              <div class="tbl-actions">
                 <button type="button" class="btn sm quiet" disabled={data.demo} onclick={() => doReset(u.username)}>Reset passkey</button>
+                <span class="btn-tip-wrap" title={delTitle}>
+                  <button
+                    type="button"
+                    class="btn sm quiet danger"
+                    disabled={!delState.allowed}
+                    title={delTitle}
+                    onclick={() => openDeleteModal(u)}
+                  >Delete</button>
+                </span>
               </div>
             </div>
           {/each}
@@ -246,5 +324,110 @@
         </div>
       {/if}
     </div>
+  </div>
+{/if}
+
+{#if deleteTarget && deleteSummary}
+  <div
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="delete-user-title"
+    tabindex="-1"
+    onclick={(e) => { if (e.target === e.currentTarget) closeDeleteModal(); }}
+    onkeydown={(e) => { if (e.key === "Escape") closeDeleteModal(); }}
+  >
+    <form class="modal-card delete-modal" onsubmit={submitDeleteUser}>
+      <div class="delete-modal-head">
+        <h2 id="delete-user-title">Delete user</h2>
+      </div>
+
+      <div class="delete-target">
+        <span class="av" style="background:var(--rh)">{deleteTarget.username[0]?.toUpperCase()}</span>
+        <div class="delete-target-meta">
+          <span class="delete-target-name">{deleteTarget.username}</span>
+          {#if deleteTarget.operator}<span class="tag brass">Admin</span>{/if}
+        </div>
+      </div>
+
+      <div class="delete-impact">
+        <div class="delete-impact-title">Permanent account removal</div>
+        <ul class="delete-impact-list">
+          <li>
+            <span><b>Immediate access revocation:</b> all passkeys, active browser sessions, CLI/MCP tokens, pending CLI logins, and passkey reset links will be removed.</span>
+          </li>
+          <li>
+            <span><b>Practice history:</b> <span class="num">{Math.floor(deleteSummary.practiceMin / 60)}h {deleteSummary.practiceMin % 60}m</span> of sessions and song mastery will be permanently deleted.</span>
+          </li>
+          <li class:is-transfer={transferSongs && deleteSummary.songCount > 0}>
+            {#if deleteSummary.songCount === 0}
+              <span><b>Uploaded songs:</b> 0 uploaded songs.</span>
+            {:else if transferSongs}
+              <span>
+                <b>Uploaded songs:</b> <span class="num">{plural(deleteSummary.songCount, "uploaded song")}</span> ({fmtBytes(deleteSummary.storedBytes)}) will be transferred to <b>{currentUsername}</b>.
+                {#if deleteSummary.sharedSongCount > 0}
+                  <span class="delete-shared-note">{plural(deleteSummary.sharedSongCount, "shared song")} with {deleteSummary.sharedRecipients.join(", ")} will keep existing share access.</span>
+                {/if}
+              </span>
+            {:else}
+              <span>
+                <b>Uploaded songs:</b> <span class="num">{plural(deleteSummary.songCount, "uploaded song")}</span> ({fmtBytes(deleteSummary.storedBytes)}) will be permanently deleted.
+                {#if deleteSummary.sharedSongCount > 0}
+                  <span class="delete-shared-note warn">{plural(deleteSummary.sharedSongCount, "song")} shared with {deleteSummary.sharedRecipients.join(", ")} will also disappear for those recipients.</span>
+                {/if}
+              </span>
+            {/if}
+          </li>
+          {#if deleteSummary.openInviteCount > 0}
+            <li>
+              <span><b>Open invites:</b> <span class="num">{plural(deleteSummary.openInviteCount, "open invite")}</span> created by this user will be revoked.</span>
+            </li>
+          {/if}
+        </ul>
+      </div>
+
+      {#if deleteSummary.songCount > 0}
+        <label class="delete-transfer" class:checked={transferSongs}>
+          <input type="checkbox" bind:checked={transferSongs} disabled={deleting} />
+          <span>Transfer <b class="num">{plural(deleteSummary.songCount, "uploaded song")}</b> to <b>{currentUsername}</b> instead of deleting</span>
+        </label>
+      {/if}
+
+      <div class="delete-confirm-field">
+        <label class="delete-confirm-label" for="delete-user-confirm-input">
+          Type <code>{deleteTarget.username}</code> to confirm
+        </label>
+        <div class="inp sm delete-confirm-input">
+          <input
+            id="delete-user-confirm-input"
+            bind:this={confirmInputEl}
+            type="text"
+            bind:value={confirmInput}
+            placeholder={deleteTarget.username}
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck={false}
+            disabled={deleting}
+          />
+        </div>
+      </div>
+
+      {#if deleteErr}
+        <div class="delete-error">
+          <span class="tag red">{deleteErr}</span>
+        </div>
+      {/if}
+
+      <div class="btns" style="justify-content:flex-end">
+        <button type="button" class="btn quiet" disabled={deleting} onclick={closeDeleteModal}>Cancel</button>
+        <button
+          type="submit"
+          class="btn danger-solid"
+          disabled={deleting || !matchesDeleteConfirmation(confirmInput, deleteTarget.username)}
+        >
+          {deleting ? "Deleting..." : "Delete user"}
+        </button>
+      </div>
+    </form>
   </div>
 {/if}

@@ -1447,3 +1447,747 @@ CREATE TABLE practice_sessions (
 		}
 	}
 }
+
+func TestOperatorDeleteUserAuthAndSafeguards(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	op, err := st.EnsureSystemUser("hamza", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opTok, _, err := st.CreateDeviceToken(op.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opSess, opExp, err := st.CreateSession(op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opCookie := &http.Cookie{Name: "moosiq_session", Value: opSess, Expires: opExp}
+
+	member, err := st.EnsureSystemUser("sara", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memTok, _, err := st.CreateDeviceToken(member.ID, "ipad")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unauthenticated returns 401.
+	req := httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara", nil)
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Non-operator member returns 403.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara", nil)
+	req.Header.Set("Authorization", "Bearer "+memTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 non-operator, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Cookie-authenticated operator without Origin returns 403 bad_origin.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara", nil)
+	req.AddCookie(opCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !bytes.Contains(rec.Body.Bytes(), []byte("bad_origin")) {
+		t.Fatalf("expected 403 bad_origin, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Demo mode returns 403 demo_mode.
+	demoSrv, demoSt := newTestServer(t, true)
+	if _, err := demoSt.EnsureSystemUser("sara", false); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara", nil)
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec = httptest.NewRecorder()
+	demoSrv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !bytes.Contains(rec.Body.Bytes(), []byte("demo_mode")) {
+		t.Fatalf("expected 403 demo_mode, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Deleting self returns 400 self_delete.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/hamza", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("self_delete")) {
+		t.Fatalf("expected 400 self_delete, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Deleting system user "moosiq" returns 400 system_user and built-ins stay intact.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/moosiq", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("system_user")) {
+		t.Fatalf("expected 400 system_user for moosiq, got %d: %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/moonlight-sonata-1", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected builtin moonlight-sonata-1 intact, got %d", rec.Code)
+	}
+
+	// 7. Deleting a user who owns a builtin song returns 400 system_user.
+	builtinOwner, err := st.EnsureSystemUser("curator", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtinSongRaw, _ := json.Marshal(map[string]any{
+		"slug":   "curator-builtin",
+		"title":  "Curator Builtin",
+		"artist": "System",
+		"bpm":    90,
+		"bars":   1,
+		"notes":  [][]any{{0, 1, 60, 1, 80, "C4"}},
+	})
+	if _, err := st.UpsertSong(builtinOwner.ID, builtinSongRaw, true, true); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/curator", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("system_user")) {
+		t.Fatalf("expected 400 system_user for builtin owner, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. Deleting the sole operator via store returns ErrLastOperator.
+	if _, err := st.DeleteUser("hamza", store.DeleteUserOptions{RevokeOpenInvites: true}); err != store.ErrLastOperator {
+		t.Fatalf("expected ErrLastOperator deleting sole operator, got %v", err)
+	}
+
+	// 9. Deleting a second operator succeeds when at least two operators exist.
+	if _, err := st.EnsureSystemUser("nadia", true); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/nadia", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting second operator, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 10. Deleting unknown username returns 404 not_found.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/nobody", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !bytes.Contains(rec.Body.Bytes(), []byte("not_found")) {
+		t.Fatalf("expected 404 not_found, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 11. Invalid ?songs=bogus returns 400 invalid_option.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara?songs=bogus", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("invalid_option")) {
+		t.Fatalf("expected 400 invalid_option, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOperatorDeleteUserCascadesAuthDataAndOrphanBlobs(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	op, err := st.EnsureSystemUser("hamza", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opTok, _, err := st.CreateDeviceToken(op.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	omar, err := st.EnsureSystemUser("omar", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omarTok, _, err := st.CreateDeviceToken(omar.ID, "omar-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register target user (second operator so she can also own open invites) via invite + passkey.
+	invCode, _, err := st.CreateInvite("Sara Admin", "hamza", true, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/invites/"+invCode+"/begin", bytes.NewBufferString(`{"username":"sara"}`))
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("invite begin: %d %s", rec.Code, rec.Body.String())
+	}
+	waCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	saraAuth := newFakeAuthenticator(t, "localhost", "http://localhost:8080", []byte("sara-cred-0001"))
+	attBody := saraAuth.createCredential(t, rec.Body.Bytes())
+
+	req = httptest.NewRequest(http.MethodPost, "/api/invites/"+invCode+"/finish", bytes.NewReader(attBody))
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(waCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("invite finish: %d %s", rec.Code, rec.Body.String())
+	}
+	saraSessCookie := findCookie(t, rec.Result().Cookies(), "moosiq_session")
+	sara, err := st.GetUserByUsername("sara")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Device Bearer token for sara.
+	saraDevTok, _, err := st.CreateDeviceToken(sara.ID, "sara-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Approved-but-unpolled CLI login for sara.
+	cliCode, cliPoll, err := st.StartCLILogin("sara-unpolled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApproveCLILogin(cliCode, sara.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Passkey reset link for sara.
+	resetCode, _, err := st.CreateReset(sara.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Practice session for sara.
+	if _, err := st.LogPractice(store.PracticeSession{
+		UserID: sara.ID, SongSlug: "moonlight-sonata-1", SongTitle: "Moonlight Sonata",
+		Mode: "Train", Hand: "Both", SpeedPct: 100, AccuracyPct: 90, NotesHit: 90, NotesTotal: 100, DurationSec: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unique song (blob A) owned by sara, shared with omar.
+	uniqueRaw, _ := json.Marshal(map[string]any{
+		"slug":   "sara-unique-song",
+		"title":  "Sara Unique Song",
+		"artist": "Sara",
+		"bpm":    100,
+		"bars":   2,
+		"notes":  [][]any{{0, 1, 62, 1, 88, "D4"}},
+	})
+	uniqueSum := sha256.Sum256(uniqueRaw)
+	uniqueHex := hex.EncodeToString(uniqueSum[:])
+	uniqueBlobPath := filepath.Join(st.DataDir(), "blobs", uniqueHex[:2], uniqueHex+".json")
+
+	if _, err := st.UpsertSong(sara.ID, uniqueRaw, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSongShares(sara, "sara-unique-song", []string{"omar"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shared-blob song (blob B): identical payload uploaded by sara and by omar.
+	// Use identical bytes for blob B by uploading with two different slugs? Wait: blob hash is of the raw JSON,
+	// so two songs with different slugs only share a blob if their raw JSON matches — simulate that directly
+	// by updating omar's song row to reference the same blob_sha256, or inserting identical blob content.
+	sharedRaw, _ := json.Marshal(map[string]any{
+		"slug":   "sara-shared-blob",
+		"title":  "Shared Blob Piece",
+		"artist": "Duo",
+		"bpm":    92,
+		"bars":   2,
+		"notes":  [][]any{{0, 1, 65, 1, 82, "F4"}},
+	})
+	sharedSum := sha256.Sum256(sharedRaw)
+	sharedHex := hex.EncodeToString(sharedSum[:])
+	sharedBlobPath := filepath.Join(st.DataDir(), "blobs", sharedHex[:2], sharedHex+".json")
+	if _, err := st.UpsertSong(sara.ID, sharedRaw, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	omarSongRaw, _ := json.Marshal(map[string]any{
+		"slug":   "omar-copy-song",
+		"title":  "Omar Copy",
+		"artist": "Omar",
+		"bpm":    92,
+		"bars":   2,
+		"notes":  [][]any{{0, 1, 69, 1, 82, "A4"}},
+	})
+	if _, err := st.UpsertSong(omar.ID, omarSongRaw, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// Point omar's song at sharedHex so blob B has refcount 2 across two owners, and share omar's song with sara (incoming share).
+	rawDB, err := sql.Open("sqlite", filepath.Join(st.DataDir(), "moosiq.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`UPDATE songs SET blob_sha256 = ? WHERE slug = 'omar-copy-song'`, sharedHex); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+	if err := st.SetSongShares(omar, "omar-copy-song", []string{"sara", "hamza"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open invites: one created by sara (should be revoked), one created by hamza (must stay).
+	if _, _, err := st.CreateInvite("Sara Guest", "sara", false, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	hamzaInvCode, _, err := st.CreateInvite("Hamza Guest", "hamza", false, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute DELETE /api/operator/users/sara.
+	req = httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete user, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var delResp struct {
+		OK               bool   `json:"ok"`
+		Username         string `json:"username"`
+		SongsDeleted     int    `json:"songs_deleted"`
+		SongsTransferred int    `json:"songs_transferred"`
+		InvitesRevoked   int    `json:"invites_revoked"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &delResp); err != nil {
+		t.Fatal(err)
+	}
+	if !delResp.OK || delResp.Username != "sara" || delResp.SongsDeleted != 2 || delResp.SongsTransferred != 0 || delResp.InvitesRevoked != 1 {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	// Session cookie fails /api/me and /api/songs with 401.
+	for _, ep := range []string{"/api/me", "/api/songs"} {
+		req = httptest.NewRequest(http.MethodGet, ep, nil)
+		req.AddCookie(saraSessCookie)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for deleted session on %s, got %d", ep, rec.Code)
+		}
+	}
+
+	// Device Bearer token fails /api/songs with 401.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs", nil)
+	req.Header.Set("Authorization", "Bearer "+saraDevTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for deleted device token, got %d", rec.Code)
+	}
+
+	// Unpolled CLI login poll returns 404.
+	pollBody, _ := json.Marshal(map[string]string{"poll": cliPoll})
+	req = httptest.NewRequest(http.MethodPost, "/api/cli/poll", bytes.NewReader(pollBody))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for revoked CLI login poll, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Reset link invalid: GET returns valid:false, begin returns 404.
+	req = httptest.NewRequest(http.MethodGet, "/api/resets/"+resetCode, nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"valid":false`)) {
+		t.Fatalf("expected valid:false for deleted user's reset link, got %d: %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/resets/"+resetCode+"/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on reset begin for deleted user, got %d", rec.Code)
+	}
+
+	// Discoverable WebAuthn login with deleted passkey fails with 401.
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/begin", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	loginCookie := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	assertBody := saraAuth.signAssertion(t, rec.Body.Bytes(), nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login/finish", bytes.NewReader(assertBody))
+	req.AddCookie(loginCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for deleted passkey login, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Unique song is gone (404) and its orphan blob file is removed from disk.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/sara-unique-song", nil)
+	req.Header.Set("Authorization", "Bearer "+omarTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for deleted user's unique song, got %d", rec.Code)
+	}
+	if _, err := os.Stat(uniqueBlobPath); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan blob %s to be deleted, stat err=%v", uniqueBlobPath, err)
+	}
+
+	// Shared blob B still exists on disk and omar can still fetch his song.
+	if _, err := os.Stat(sharedBlobPath); err != nil {
+		t.Fatalf("expected shared blob %s to survive, stat err=%v", sharedBlobPath, err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/omar-copy-song", nil)
+	req.Header.Set("Authorization", "Bearer "+omarTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected omar to still fetch his song sharing blob B, got %d", rec.Code)
+	}
+
+	// Incoming shared song still exists with deleted user removed from shared_with.
+	omarSummary, err := st.GetSongSummary("omar-copy-song", omar.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(omarSummary.SharedWith) != 1 || omarSummary.SharedWith[0] != "hamza" {
+		t.Fatalf("expected omar-copy-song shared_with=[hamza], got %v", omarSummary.SharedWith)
+	}
+
+	// Practice sessions for deleted user are gone.
+	hist, err := st.GetHistory(sara.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist.Sessions) != 0 {
+		t.Fatalf("expected 0 practice sessions for deleted user, got %d", len(hist.Sessions))
+	}
+
+	// Open invite created by hamza remains; sara's invite was revoked.
+	if _, err := st.GetInvite(hamzaInvCode); err != nil {
+		t.Fatalf("expected hamza's open invite to remain, got %v", err)
+	}
+	openInvites, err := st.ListOpenInvites()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(openInvites) != 1 || openInvites[0].CreatedBy != "hamza" {
+		t.Fatalf("expected only hamza's invite open, got %+v", openInvites)
+	}
+
+	// Overview no longer lists sara and does not list "moosiq".
+	req = httptest.NewRequest(http.MethodGet, "/api/operator/overview", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 overview, got %d", rec.Code)
+	}
+	var overview struct {
+		Users []store.UserOverview `json:"users"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range overview.Users {
+		if u.Username == "sara" || u.Username == "moosiq" {
+			t.Fatalf("unexpected user %q in operator overview: %+v", u.Username, overview.Users)
+		}
+	}
+
+	// Reclaim freed username via new invite and verify fresh ID with empty history/songs.
+	req = httptest.NewRequest(http.MethodPost, "/api/invites/"+hamzaInvCode+"/begin", bytes.NewBufferString(`{"username":"sara"}`))
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected reclaimed username invite begin 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	waCookie2 := findCookie(t, rec.Result().Cookies(), "moosiq_wa")
+	saraAuth2 := newFakeAuthenticator(t, "localhost", "http://localhost:8080", []byte("sara-cred-0002"))
+	attBody2 := saraAuth2.createCredential(t, rec.Body.Bytes())
+	req = httptest.NewRequest(http.MethodPost, "/api/invites/"+hamzaInvCode+"/finish", bytes.NewReader(attBody2))
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(waCookie2)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected reclaimed username invite finish 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	reclaimed, err := st.GetUserByUsername("sara")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reclaimed.ID == sara.ID {
+		t.Fatalf("expected reclaimed user to get a fresh ID (old=%d new=%d)", sara.ID, reclaimed.ID)
+	}
+	reclaimedHist, err := st.GetHistory(reclaimed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimedHist.Sessions) != 0 {
+		t.Fatalf("expected empty history for reclaimed user, got %d", len(reclaimedHist.Sessions))
+	}
+}
+
+func TestOperatorDeleteUserTransferSongs(t *testing.T) {
+	srv, st := newTestServer(t, false)
+	op, err := st.EnsureSystemUser("hamza", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opTok, _, err := st.CreateDeviceToken(op.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sara, err := st.EnsureSystemUser("sara", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omar, err := st.EnsureSystemUser("omar", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omarTok, _, err := st.CreateDeviceToken(omar.ID, "omar-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	songRaw, _ := json.Marshal(map[string]any{
+		"slug":   "sara-transfer-piece",
+		"title":  "Sara Transfer Piece",
+		"artist": "Sara",
+		"bpm":    104,
+		"bars":   4,
+		"notes":  [][]any{{0, 1, 67, 1, 86, "G4"}},
+	})
+	sum := sha256.Sum256(songRaw)
+	hexSum := hex.EncodeToString(sum[:])
+	blobPath := filepath.Join(st.DataDir(), "blobs", hexSum[:2], hexSum+".json")
+
+	if _, err := st.UpsertSong(sara.ID, songRaw, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSongShares(sara, "sara-transfer-piece", []string{"hamza", "omar"}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/operator/users/sara?songs=transfer", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete+transfer, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK               bool `json:"ok"`
+		SongsDeleted     int  `json:"songs_deleted"`
+		SongsTransferred int  `json:"songs_transferred"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.SongsDeleted != 0 || resp.SongsTransferred != 1 {
+		t.Fatalf("unexpected transfer response: %+v", resp)
+	}
+
+	// Blob remains on disk.
+	if _, err := os.Stat(blobPath); err != nil {
+		t.Fatalf("expected transferred blob to remain on disk: %v", err)
+	}
+
+	// Ownership moved to hamza, omar retains share, hamza is not self-shared.
+	summary, err := st.GetSongSummary("sara-transfer-piece", op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Owner != "hamza" {
+		t.Fatalf("expected owner=hamza, got %q", summary.Owner)
+	}
+	if len(summary.SharedWith) != 1 || summary.SharedWith[0] != "omar" {
+		t.Fatalf("expected shared_with=[omar] without self-share, got %v", summary.SharedWith)
+	}
+
+	// Omar still fetches the transferred song.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/sara-transfer-piece", nil)
+	req.Header.Set("Authorization", "Bearer "+omarTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected omar to still fetch transferred song, got %d", rec.Code)
+	}
+}
+
+func TestUpgradeExistingDatabaseSupportsDeleteUser(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "moosiq.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Unix()
+	_, err = rawDB.Exec(`
+CREATE TABLE users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	is_operator INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE passkeys (
+	id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	credential_json BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL
+);
+CREATE TABLE devices (
+	id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL,
+	last_action TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE songs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	slug TEXT NOT NULL UNIQUE,
+	owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	artist TEXT NOT NULL,
+	folder TEXT NOT NULL DEFAULT 'Library',
+	source TEXT NOT NULL DEFAULT 'Uploaded',
+	key_sig TEXT NOT NULL DEFAULT '',
+	vf_key TEXT NOT NULL DEFAULT '',
+	bpm REAL NOT NULL DEFAULT 90,
+	bars INTEGER NOT NULL DEFAULT 8,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	blob_sha256 TEXT NOT NULL,
+	is_builtin INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE practice_sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	song_slug TEXT NOT NULL,
+	song_title TEXT NOT NULL,
+	mode TEXT NOT NULL,
+	hand TEXT NOT NULL,
+	pedal INTEGER NOT NULL DEFAULT 0,
+	speed_pct INTEGER NOT NULL DEFAULT 100,
+	accuracy_pct INTEGER NOT NULL DEFAULT 0,
+	notes_hit INTEGER NOT NULL DEFAULT 0,
+	notes_total INTEGER NOT NULL DEFAULT 0,
+	instrument_sound TEXT NOT NULL DEFAULT 'Concert Grand Piano',
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	legacyRaw, _ := json.Marshal(map[string]any{
+		"slug":   "legacy-sara-song",
+		"title":  "Legacy Sara Song",
+		"artist": "Sara",
+		"bpm":    96,
+		"bars":   2,
+		"notes":  [][]any{{0, 1, 64, 1, 85, "E4"}},
+	})
+	sum := sha256.Sum256(legacyRaw)
+	hexSum := hex.EncodeToString(sum[:])
+	blobFile := filepath.Join(dir, "blobs", hexSum[:2], hexSum+".json")
+	if err := os.MkdirAll(filepath.Dir(blobFile), 0o750); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobFile, legacyRaw, 0o640); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	saraTok := "mq_legacy_sara_token_0001"
+	if _, err := rawDB.Exec(
+		`INSERT INTO users (id, username, is_operator, created_at, last_seen_at) VALUES (1, 'moosiq', 0, ?, ?), (2, 'sara', 0, ?, ?)`,
+		now, now, now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO passkeys (id, user_id, name, credential_json, created_at, last_used_at) VALUES ('pk-sara', 2, 'iPad', '{}', ?, ?)`,
+		now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO devices (id, user_id, name, token_hash, created_at, last_used_at, last_action) VALUES ('dev-sara', 2, 'cli', ?, ?, ?, 'upload')`,
+		store.HashToken(saraTok), now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO songs (slug, owner_id, title, artist, folder, source, key_sig, vf_key, bpm, bars, size_bytes, blob_sha256, is_builtin, created_at, updated_at)
+		 VALUES ('legacy-sara-song', 2, 'Legacy Sara Song', 'Sara', 'My Songs', 'Uploaded', 'C major', 'C', 96, 2, ?, ?, 0, ?, ?)`,
+		len(legacyRaw), hexSum, now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO practice_sessions (user_id, song_slug, song_title, mode, hand, pedal, speed_pct, accuracy_pct, notes_hit, notes_total, instrument_sound, duration_sec, created_at)
+		 VALUES (2, 'legacy-sara-song', 'Legacy Sara Song', 'Train', 'Both', 0, 100, 90, 10, 11, 'Concert Grand Piano', 120, ?)`,
+		now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open upgraded store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := server.New(st, server.Config{
+		PublicURL:   "http://localhost:8080",
+		BuildNumber: "test",
+		BuildCommit: "abc1234",
+	}); err != nil {
+		t.Fatalf("server.New after upgrade: %v", err)
+	}
+
+	res, err := st.DeleteUser("sara", store.DeleteUserOptions{RevokeOpenInvites: true})
+	if err != nil {
+		t.Fatalf("DeleteUser on upgraded DB: %v", err)
+	}
+	if res.SongsDeleted != 1 || res.BlobsRemoved != 1 {
+		t.Fatalf("expected 1 song and 1 blob removed, got %+v", res)
+	}
+	if _, err := st.GetUserByUsername("sara"); err != store.ErrNotFound {
+		t.Fatalf("expected sara gone, got %v", err)
+	}
+	if pks, _ := st.ListPasskeys(2); len(pks) != 0 {
+		t.Fatalf("expected cascaded passkeys, got %d", len(pks))
+	}
+	if devs, _ := st.ListDevices(2); len(devs) != 0 {
+		t.Fatalf("expected cascaded devices, got %d", len(devs))
+	}
+	if hist, _ := st.GetHistory(2); len(hist.Sessions) != 0 {
+		t.Fatalf("expected cascaded practice sessions, got %d", len(hist.Sessions))
+	}
+	if _, err := os.Stat(blobFile); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy orphan blob removed, err=%v", err)
+	}
+}
