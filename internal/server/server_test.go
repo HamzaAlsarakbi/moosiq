@@ -90,6 +90,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
 	var hasMerry, hasLoveMeAgain bool
+	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
 			hasMerry = true
@@ -97,12 +98,48 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		if s.Slug == "love-me-again" {
 			hasLoveMeAgain = true
 		}
+		if s.Slug == "rieding-violin-concerto-op35-1" ||
+			s.Slug == "rieding-violin-concerto-op35-2" ||
+			s.Slug == "rieding-violin-concerto-op35-3" {
+			riedingSeen[s.Slug] = true
+		}
 	}
 	if !hasMerry {
 		t.Fatalf("expected merry-go-round-of-life in /api/songs")
 	}
 	if !hasLoveMeAgain {
 		t.Fatalf("expected love-me-again in /api/songs")
+	}
+	for _, want := range []struct {
+		slug    string
+		timeSig string
+		vfKey   string
+	}{
+		{"rieding-violin-concerto-op35-1", "4/4", "Bm"},
+		{"rieding-violin-concerto-op35-2", "6/8", "G"},
+		{"rieding-violin-concerto-op35-3", "4/4", "Bm"},
+	} {
+		if !riedingSeen[want.slug] {
+			t.Fatalf("expected %s in /api/songs", want.slug)
+		}
+		req = httptest.NewRequest(http.MethodGet, "/api/songs/"+want.slug, nil)
+		req.Header.Set("Authorization", "Bearer "+opTok)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %s, got %d: %s", want.slug, rec.Code, rec.Body.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["timeSig"] != want.timeSig || payload["vfKey"] != want.vfKey {
+			t.Fatalf("unexpected %s metadata: timeSig=%v vfKey=%v", want.slug, payload["timeSig"], payload["vfKey"])
+		}
+		notes, _ := payload["notes"].([]any)
+		if len(notes) == 0 {
+			t.Fatalf("expected non-empty notes in %s payload", want.slug)
+		}
 	}
 
 	// Operator can fetch love-me-again with 4/4 time signature, Gm key signature, and non-empty notes.
