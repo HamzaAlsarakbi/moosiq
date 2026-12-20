@@ -81,6 +81,7 @@ func Load() ([]Entry, error) {
 		"cornfield-chase":                   3,
 		"clair-de-lune":                     4,
 		"nuvole-bianche":                    5,
+		"love-me-again":                     6,
 		"al-rozana":                         10,
 		"bint-el-shalabiya":                 11,
 		"fog-el-nakhel":                     12,

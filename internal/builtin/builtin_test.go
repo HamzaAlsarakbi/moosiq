@@ -19,8 +19,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin.Load failed: %v", err)
 	}
-	if len(entries) != 28 {
-		t.Fatalf("expected 28 built-in songs (18 piano + 10 oud), got %d", len(entries))
+	if len(entries) != 29 {
+		t.Fatalf("expected 29 built-in songs (19 piano + 10 oud), got %d", len(entries))
 	}
 
 	pianoCount := 0
@@ -66,8 +66,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 		}
 	}
 
-	if pianoCount != 18 {
-		t.Fatalf("expected 18 piano built-ins, got %d", pianoCount)
+	if pianoCount != 19 {
+		t.Fatalf("expected 19 piano built-ins, got %d", pianoCount)
 	}
 	if oudCount != 10 {
 		t.Fatalf("expected 10 oud built-ins, got %d", oudCount)
@@ -559,5 +559,208 @@ func TestLoadIncludesFurElise(t *testing.T) {
 
 	if _, err := store.ValidateSong(found.Raw); err != nil {
 		t.Fatalf("ValidateSong(fur-elise): %v", err)
+	}
+}
+
+func TestLoadIncludesLoveMeAgain(t *testing.T) {
+	entries, err := builtin.Load()
+	if err != nil {
+		t.Fatalf("builtin.Load: %v", err)
+	}
+
+	var found *builtin.Entry
+	foundIdx := -1
+	for i := range entries {
+		if entries[i].Song.Slug == "love-me-again" {
+			found = &entries[i]
+			foundIdx = i
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("expected love-me-again in builtin.Load()")
+	}
+	if foundIdx != 6 {
+		t.Errorf("love-me-again index = %d, want 6 (right after nuvole-bianche)", foundIdx)
+	}
+
+	s := found.Song
+	if s.TimeSig != "4/4" {
+		t.Errorf("timeSig = %q, want 4/4", s.TimeSig)
+	}
+	if s.VFKey != "Gm" {
+		t.Errorf("vfKey = %q, want Gm", s.VFKey)
+	}
+	if s.KeySig != "G minor" {
+		t.Errorf("keySig = %q, want G minor", s.KeySig)
+	}
+	if s.Instrument != "piano" {
+		t.Errorf("instrument = %q, want piano", s.Instrument)
+	}
+	if s.Folder != "Pop Covers" {
+		t.Errorf("folder = %q, want Pop Covers", s.Folder)
+	}
+	if len(s.TempoMap) == 0 {
+		t.Fatal("expected non-empty tempoMap")
+	}
+	if len(s.Dynamics) == 0 {
+		t.Fatal("expected non-empty dynamics")
+	}
+	if len(s.Chords) == 0 {
+		t.Fatal("expected non-empty chords")
+	}
+	if len(s.Pedals) == 0 {
+		t.Fatal("expected non-empty pedals")
+	}
+	if len(s.Notes) == 0 {
+		t.Fatal("expected non-empty notes")
+	}
+
+	maxBeat := float64(s.Bars * 4)
+
+	for i, pt := range s.TempoMap {
+		if len(pt) != 2 {
+			t.Fatalf("tempoMap[%d] len = %d, want 2", i, len(pt))
+		}
+		if pt[0] < 0 || pt[0] > maxBeat {
+			t.Fatalf("tempoMap[%d] beat = %v, want [0, %v]", i, pt[0], maxBeat)
+		}
+		if pt[1] < 24 || pt[1] > 300 {
+			t.Fatalf("tempoMap[%d] bpm = %v, want [24, 300]", i, pt[1])
+		}
+		if i > 0 && pt[0] <= s.TempoMap[i-1][0] {
+			t.Fatalf("tempoMap[%d] beat %v not strictly greater than previous %v", i, pt[0], s.TempoMap[i-1][0])
+		}
+	}
+
+	for i, p := range s.Pedals {
+		if p.Start < 0 || p.Start >= p.End || p.End > maxBeat {
+			t.Fatalf("pedals[%d] = [%v, %v], want 0 <= start < end <= %v", i, p.Start, p.End, maxBeat)
+		}
+		if i > 0 && p.Start < s.Pedals[i-1].End {
+			t.Fatalf("pedals[%d] start %v overlaps previous end %v", i, p.Start, s.Pedals[i-1].End)
+		}
+	}
+
+	for i, d := range s.Dynamics {
+		if d.Beat < 0 || d.Beat >= maxBeat {
+			t.Fatalf("dynamics[%d] beat = %v, want [0, %v)", i, d.Beat, maxBeat)
+		}
+		if strings.TrimSpace(d.Mark) == "" || strings.TrimSpace(d.Touch) == "" {
+			t.Fatalf("dynamics[%d] missing mark or touch: %+v", i, d)
+		}
+		if i > 0 && d.Beat < s.Dynamics[i-1].Beat {
+			t.Fatalf("dynamics[%d] beat %v out of order (prev %v)", i, d.Beat, s.Dynamics[i-1].Beat)
+		}
+	}
+
+	for i, ch := range s.Chords {
+		if ch.Beat < 0 || ch.Beat >= maxBeat {
+			t.Fatalf("chords[%d] beat = %v, want [0, %v)", i, ch.Beat, maxBeat)
+		}
+		if strings.TrimSpace(ch.Label) == "" {
+			t.Fatalf("chords[%d] empty label", i)
+		}
+		if math.Abs(math.Mod(ch.Beat, 4)) > 1e-6 {
+			t.Fatalf("chords[%d] beat %v not aligned to 4/4 downbeat", i, ch.Beat)
+		}
+		if i > 0 && ch.Beat < s.Chords[i-1].Beat {
+			t.Fatalf("chords[%d] beat %v out of order (prev %v)", i, ch.Beat, s.Chords[i-1].Beat)
+		}
+	}
+
+	minVel, maxVel := 127.0, 0.0
+	var lhVelSum, rhVelSum float64
+	var lhCount, rhCount int
+	for i, n := range s.Notes {
+		if len(n) != 6 {
+			t.Fatalf("note %d has %d fields, want 6", i, len(n))
+		}
+		start, ok := n[0].(float64)
+		if !ok || start < 0 || start >= maxBeat {
+			t.Fatalf("note %d start = %v, want [0, %v)", i, n[0], maxBeat)
+		}
+		dur, ok := n[1].(float64)
+		if !ok || dur <= 0 {
+			t.Fatalf("note %d dur = %v, want > 0", i, n[1])
+		}
+		midi, ok := n[2].(float64)
+		if !ok || midi < 21 || midi > 108 || math.Abs(midi-math.Round(midi)) > 1e-6 {
+			t.Fatalf("note %d midi = %v, want integer 21..108", i, n[2])
+		}
+		hand, ok := n[3].(float64)
+		if !ok || (hand != 0 && hand != 1) {
+			t.Fatalf("note %d hand = %v, want 0 or 1", i, n[3])
+		}
+		vel, ok := n[4].(float64)
+		if !ok || vel < 1 || vel > 127 {
+			t.Fatalf("note %d vel = %v, want 1..127", i, n[4])
+		}
+		sp, ok := n[5].(string)
+		if !ok || !validSpellingRe.MatchString(sp) {
+			t.Fatalf("note %d spelling = %v, want explicit pitch spelling", i, n[5])
+		}
+		if spMIDI, ok := spellingToMIDI(sp); !ok || spMIDI != int(math.Round(midi)) {
+			t.Fatalf("note %d spelling %q -> MIDI %d, want %d", i, sp, spMIDI, int(math.Round(midi)))
+		}
+		if vel < minVel {
+			minVel = vel
+		}
+		if vel > maxVel {
+			maxVel = vel
+		}
+		if hand == 0 {
+			lhVelSum += vel
+			lhCount++
+		} else {
+			rhVelSum += vel
+			rhCount++
+		}
+	}
+
+	if lhCount == 0 || rhCount == 0 {
+		t.Fatalf("expected both hands present (lh=%d, rh=%d)", lhCount, rhCount)
+	}
+	if maxVel-minVel < 30 {
+		t.Errorf("dynamic velocity range too narrow: min=%.0f max=%.0f (want >= 30)", minVel, maxVel)
+	}
+	lhAvg, rhAvg := lhVelSum/float64(lhCount), rhVelSum/float64(rhCount)
+	if rhAvg <= lhAvg {
+		t.Errorf("expected RH avg velocity (%.1f) > LH avg velocity (%.1f)", rhAvg, lhAvg)
+	}
+
+	bpmAt := func(b float64) float64 {
+		m := s.TempoMap
+		if b <= m[0][0] {
+			return m[0][1]
+		}
+		if b >= m[len(m)-1][0] {
+			return m[len(m)-1][1]
+		}
+		for i := 0; i < len(m)-1; i++ {
+			b0, t0 := m[i][0], m[i][1]
+			b1, t1 := m[i+1][0], m[i+1][1]
+			if b >= b0 && b <= b1 {
+				u := (b - b0) / (b1 - b0)
+				ease := (1 - math.Cos(u*math.Pi)) / 2
+				return t0 + (t1-t0)*ease
+			}
+		}
+		return s.BPM
+	}
+	const step = 0.05
+	var totalSec float64
+	for b := 0.0; b < maxBeat; b += step {
+		db := math.Min(step, maxBeat-b)
+		totalSec += db * 60.0 / bpmAt(b+db*0.5)
+	}
+	// Reference video is 151.3s total: 0:00-0:03.5 intro fade-in, 0:03.5-2:20.2 (136.7s)
+	// piano performance, and 2:21.5-2:31.3 channel end-screen card.
+	if math.Abs(totalSec-136.7) > 10.0 {
+		t.Errorf("integrated playback duration = %.1fs, want 136.7s ± 10s", totalSec)
+	}
+
+	if _, err := store.ValidateSong(found.Raw); err != nil {
+		t.Fatalf("ValidateSong(love-me-again): %v", err)
 	}
 }

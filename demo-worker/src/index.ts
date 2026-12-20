@@ -4,6 +4,7 @@ import merryGoRound from "../../internal/builtin/songs/merry-go-round-of-life.js
 import cornfield from "../../internal/builtin/songs/cornfield-chase.json";
 import clair from "../../internal/builtin/songs/clair-de-lune.json";
 import nuvole from "../../internal/builtin/songs/nuvole-bianche.json";
+import loveMeAgain from "../../internal/builtin/songs/love-me-again.json";
 import alRozana from "../../internal/builtin/songs/al-rozana.json";
 import bintElShalabiya from "../../internal/builtin/songs/bint-el-shalabiya.json";
 import fogElNakhel from "../../internal/builtin/songs/fog-el-nakhel.json";
@@ -53,6 +54,7 @@ const RAW_SONGS: RawSong[] = [
   cornfield as RawSong,
   clair as RawSong,
   nuvole as RawSong,
+  loveMeAgain as RawSong,
   alRozana as RawSong,
   bintElShalabiya as RawSong,
   fogElNakhel as RawSong,
@@ -84,6 +86,7 @@ const BEST_ACC: Record<string, number> = {
   "cornfield-chase": 94,
   "clair-de-lune": 96,
   "nuvole-bianche": 97,
+  "love-me-again": 91,
   "al-rozana": 94,
   "bint-el-shalabiya": 92,
   "fog-el-nakhel": 88,
@@ -167,6 +170,7 @@ function demoHistory() {
       { slug: "cornfield-chase", title: "Cornfield Chase (Interstellar)", rh: 96, lh: 91, both: 94, pedal: 90, topSpeed: 105 },
       { slug: "clair-de-lune", title: "Clair de Lune (Opening Phrase)", rh: 98, lh: 95, both: 96, pedal: 92, topSpeed: 100 },
       { slug: "nuvole-bianche", title: "Nuvole Bianche (Theme)", rh: 99, lh: 96, both: 97, pedal: 95, topSpeed: 110 },
+      { slug: "love-me-again", title: "Love Me Again", rh: 93, lh: 88, both: 91, pedal: 89, topSpeed: 100 },
       { slug: "piano-five-finger-c", title: "C Position Five-Finger Patterns", rh: 96, lh: 92, both: 94, pedal: 0, topSpeed: 100 },
       { slug: "piano-finger-independence", title: "Finger Independence & Control Drills", rh: 88, lh: 84, both: 86, pedal: 0, topSpeed: 100 },
     ],

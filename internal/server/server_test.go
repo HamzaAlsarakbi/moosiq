@@ -86,15 +86,40 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry bool
+	var hasMerry, hasLoveMeAgain bool
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
 			hasMerry = true
-			break
+		}
+		if s.Slug == "love-me-again" {
+			hasLoveMeAgain = true
 		}
 	}
 	if !hasMerry {
 		t.Fatalf("expected merry-go-round-of-life in /api/songs")
+	}
+	if !hasLoveMeAgain {
+		t.Fatalf("expected love-me-again in /api/songs")
+	}
+
+	// Operator can fetch love-me-again with 4/4 time signature, Gm key signature, and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/love-me-again", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for love-me-again, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var lmaPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &lmaPayload); err != nil {
+		t.Fatal(err)
+	}
+	if lmaPayload["timeSig"] != "4/4" || lmaPayload["vfKey"] != "Gm" {
+		t.Fatalf("unexpected love-me-again metadata: timeSig=%v vfKey=%v", lmaPayload["timeSig"], lmaPayload["vfKey"])
+	}
+	lmaNotes, _ := lmaPayload["notes"].([]any)
+	if len(lmaNotes) == 0 {
+		t.Fatalf("expected non-empty notes in love-me-again payload")
 	}
 
 	// Operator can fetch merry-go-round-of-life with 3/4 time signature and Gm key signature.
