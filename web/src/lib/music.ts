@@ -22,6 +22,10 @@ export function parseTimeSig(timeSig?: string): ParsedTimeSig {
   return { numBeats: 4, beatValue: 4, beatsPerBar: 4, label: "4/4" };
 }
 
+export function beatStepForTimeSig(ts: ParsedTimeSig): number {
+  return 4 / ts.beatValue;
+}
+
 export const KEY_ACCIDENTALS: Record<string, Record<string, string>> = {
   Gm: { b: "b", e: "b" },
   Bb: { b: "b", e: "b" },

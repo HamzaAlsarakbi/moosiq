@@ -113,6 +113,26 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		t.Fatalf("unexpected merry-go-round-of-life metadata: timeSig=%v vfKey=%v", merryPayload["timeSig"], merryPayload["vfKey"])
 	}
 
+	// Operator can fetch fur-elise with 3/8 time signature, Am key signature, and full rondo payload.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/fur-elise", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for fur-elise, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var furPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &furPayload); err != nil {
+		t.Fatal(err)
+	}
+	if furPayload["timeSig"] != "3/8" || furPayload["vfKey"] != "Am" {
+		t.Fatalf("unexpected fur-elise metadata: timeSig=%v vfKey=%v", furPayload["timeSig"], furPayload["vfKey"])
+	}
+	furNotes, _ := furPayload["notes"].([]any)
+	if len(furNotes) == 0 {
+		t.Fatalf("expected non-empty notes in fur-elise payload")
+	}
+
 	// Member cannot access operator endpoint.
 	req = httptest.NewRequest(http.MethodGet, "/api/operator/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+memTok)

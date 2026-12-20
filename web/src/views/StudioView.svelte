@@ -21,7 +21,7 @@
     type AudioStatus,
     type OudSustainMode
   } from "../lib/audio";
-  import { parseTimeSig } from "../lib/music";
+  import { beatStepForTimeSig, parseTimeSig } from "../lib/music";
   import {
     formatQuarterNote,
     resolveOudPosition,
@@ -570,7 +570,8 @@
 
   function drawCanvas() {
     if (isOud || !ctx || !w || !h || !song) return;
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const ts = parseTimeSig(song.timeSig);
+    const bpb = ts.beatsPerBar;
     const sheetOnly = view === "sheet";
     const kbH = sheetOnly ? h - 4 : Math.round(h * 0.31);
     const rollH = h - kbH;
@@ -651,24 +652,29 @@
         ctx.stroke();
       }
 
-      const firstB = Math.floor(beat);
-      const lastB = Math.ceil(beat + beatsVisible + 1);
-      for (let b = firstB; b <= lastB; b++) {
-        if (b < 0 || b > song.bars * bpb) continue;
+      const beatStep = beatStepForTimeSig(ts);
+      const firstIdx = Math.floor(beat / beatStep);
+      const lastIdx = Math.ceil((beat + beatsVisible + 1) / beatStep);
+      const maxIdx = Math.round((song.bars * bpb) / beatStep);
+      for (let idx = firstIdx; idx <= lastIdx; idx++) {
+        if (idx < 0 || idx > maxIdx) continue;
+        const b = idx * beatStep;
+        const isBarline = idx % ts.numBeats === 0;
         const y = rollH - (b - beat) * pxPerBeat;
-        ctx.strokeStyle = b % bpb === 0 ? "rgba(236,224,200,0.22)" : "rgba(236,224,200,0.065)";
+        ctx.strokeStyle = isBarline ? "rgba(236,224,200,0.22)" : "rgba(236,224,200,0.065)";
         ctx.beginPath();
         ctx.moveTo(pedW, y);
         ctx.lineTo(w, y);
         ctx.stroke();
-        if (b % bpb === 0 && b < song.bars * bpb) {
+        if (isBarline && idx < maxIdx) {
+          const barNum = Math.round(b / bpb) + 1;
           ctx.fillStyle = "rgba(189,181,167,0.48)";
           ctx.font = "500 10.5px JetBrains Mono, monospace";
           ctx.textAlign = "left";
           ctx.textBaseline = "bottom";
-          ctx.fillText("Bar " + (b / bpb + 1), pedW + 8, y - 4);
+          ctx.fillText("Bar " + barNum, pedW + 8, y - 4);
           if (showChords) {
-            const ch = song.chords.find((c) => c.beat === b);
+            const ch = song.chords.find((c) => Math.abs(c.beat - b) < 0.05);
             if (ch) {
               ctx.fillStyle = "#eab464";
               ctx.font = "600 12px Plus Jakarta Sans, sans-serif";
@@ -676,7 +682,7 @@
             }
           }
           if (song.dynamics) {
-            const dyn = song.dynamics.find((d) => d.beat === b);
+            const dyn = song.dynamics.find((d) => Math.abs(d.beat - b) < 0.05);
             if (dyn) {
               ctx.fillStyle = dyn.mark === "f" || dyn.mark === "mf" ? "#f3c969" : "#d99b4e";
               ctx.font = "italic 700 13px Georgia, serif";
@@ -1033,7 +1039,8 @@
     frame = 0;
     if (!song) return;
     const oudMode = song.instrument === "oud";
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const ts = parseTimeSig(song.timeSig);
+    const bpb = ts.beatsPerBar;
     const dt = Math.min((now - lastTs) / 1000, 0.05);
     lastTs = now;
 
@@ -1196,10 +1203,10 @@
       }
 
       if (metronome && waiting.length === 0 && beat >= 0) {
-        const bInt = Math.floor(beat);
-        if (bInt !== lastMetroBeat) {
-          lastMetroBeat = bInt;
-          playMetronomeClick(bInt % bpb === 0);
+        const bIdx = Math.floor(beat / beatStepForTimeSig(ts));
+        if (bIdx !== lastMetroBeat) {
+          lastMetroBeat = bIdx;
+          playMetronomeClick(bIdx % ts.numBeats === 0);
         }
       }
 

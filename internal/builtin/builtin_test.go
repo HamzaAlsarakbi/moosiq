@@ -19,8 +19,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin.Load failed: %v", err)
 	}
-	if len(entries) != 27 {
-		t.Fatalf("expected 27 built-in songs (17 piano + 10 oud), got %d", len(entries))
+	if len(entries) != 28 {
+		t.Fatalf("expected 28 built-in songs (18 piano + 10 oud), got %d", len(entries))
 	}
 
 	pianoCount := 0
@@ -66,8 +66,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 		}
 	}
 
-	if pianoCount != 17 {
-		t.Fatalf("expected 17 piano built-ins, got %d", pianoCount)
+	if pianoCount != 18 {
+		t.Fatalf("expected 18 piano built-ins, got %d", pianoCount)
 	}
 	if oudCount != 10 {
 		t.Fatalf("expected 10 oud built-ins, got %d", oudCount)
@@ -306,7 +306,7 @@ func TestValidateSongTimeSig(t *testing.T) {
 		return raw
 	}
 
-	for _, valid := range []string{"", "4/4", "3/4", "6/8", "2/2", "10/8", "12/8"} {
+	for _, valid := range []string{"", "4/4", "3/4", "3/8", "6/8", "2/2", "10/8", "12/8"} {
 		if _, err := store.ValidateSong(makePayload(valid)); err != nil {
 			t.Errorf("ValidateSong(%q) unexpected error: %v", valid, err)
 		}
@@ -317,5 +317,111 @@ func TestValidateSongTimeSig(t *testing.T) {
 		if !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("ValidateSong(%q) error = %v, want ErrInvalid", invalid, err)
 		}
+	}
+}
+
+func TestLoadIncludesFurElise(t *testing.T) {
+	entries, err := builtin.Load()
+	if err != nil {
+		t.Fatalf("builtin.Load: %v", err)
+	}
+
+	var found *builtin.Entry
+	foundIdx := -1
+	for i := range entries {
+		if entries[i].Song.Slug == "fur-elise" {
+			found = &entries[i]
+			foundIdx = i
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("expected fur-elise in builtin.Load()")
+	}
+	if foundIdx != 1 {
+		t.Errorf("fur-elise index = %d, want 1 (right after moonlight-sonata-1)", foundIdx)
+	}
+
+	s := found.Song
+	if s.TimeSig != "3/8" {
+		t.Errorf("timeSig = %q, want 3/8", s.TimeSig)
+	}
+	if s.VFKey != "Am" {
+		t.Errorf("vfKey = %q, want Am", s.VFKey)
+	}
+	if s.KeySig != "A minor" {
+		t.Errorf("keySig = %q, want A minor", s.KeySig)
+	}
+	if s.Instrument != "piano" {
+		t.Errorf("instrument = %q, want piano", s.Instrument)
+	}
+	if s.Bars < 100 {
+		t.Errorf("bars = %d, want >= 100", s.Bars)
+	}
+	if len(s.TempoMap) == 0 {
+		t.Error("expected non-empty tempoMap")
+	}
+	if len(s.Dynamics) == 0 {
+		t.Error("expected non-empty dynamics")
+	}
+	if len(s.Chords) == 0 {
+		t.Error("expected non-empty chords")
+	}
+	if len(s.Pedals) == 0 {
+		t.Error("expected non-empty pedals")
+	}
+	if len(s.Notes) == 0 {
+		t.Fatal("expected non-empty notes")
+	}
+
+	maxBeat := float64(s.Bars) * 1.5
+	hasLH, hasRH := false, false
+	firstStart := math.Inf(1)
+	for i, n := range s.Notes {
+		if len(n) != 6 {
+			t.Fatalf("note %d has %d fields, want 6", i, len(n))
+		}
+		start, ok := n[0].(float64)
+		if !ok || start < 0 || start >= maxBeat {
+			t.Fatalf("note %d start = %v, want [0, %v)", i, n[0], maxBeat)
+		}
+		if start < firstStart {
+			firstStart = start
+		}
+		dur, ok := n[1].(float64)
+		if !ok || dur <= 0 {
+			t.Fatalf("note %d dur = %v, want > 0", i, n[1])
+		}
+		midi, ok := n[2].(float64)
+		if !ok || midi < 21 || midi > 108 {
+			t.Fatalf("note %d midi = %v, want 21..108", i, n[2])
+		}
+		hand, ok := n[3].(float64)
+		if !ok || (hand != 0 && hand != 1) {
+			t.Fatalf("note %d hand = %v, want 0 or 1", i, n[3])
+		}
+		if hand == 0 {
+			hasLH = true
+		} else {
+			hasRH = true
+		}
+		vel, ok := n[4].(float64)
+		if !ok || vel < 1 || vel > 127 {
+			t.Fatalf("note %d vel = %v, want 1..127", i, n[4])
+		}
+		sp, ok := n[5].(string)
+		if !ok || !validSpellingRe.MatchString(sp) {
+			t.Fatalf("note %d spelling = %v, want explicit pitch spelling", i, n[5])
+		}
+	}
+	if !hasLH || !hasRH {
+		t.Fatalf("fur-elise must include both hands (lh=%v, rh=%v)", hasLH, hasRH)
+	}
+	if math.Abs(firstStart-1.0) > 1e-6 {
+		t.Errorf("first pickup note start = %.3f, want 1.0 (quarter rest before E5-D#5 pickup)", firstStart)
+	}
+
+	if _, err := store.ValidateSong(found.Raw); err != nil {
+		t.Fatalf("ValidateSong(fur-elise): %v", err)
 	}
 }

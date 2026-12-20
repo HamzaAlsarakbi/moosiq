@@ -76,10 +76,11 @@ func Load() ([]Entry, error) {
 	}
 	order := map[string]int{
 		"moonlight-sonata-1":                0,
-		"merry-go-round-of-life":            1,
-		"cornfield-chase":                   2,
-		"clair-de-lune":                     3,
-		"nuvole-bianche":                    4,
+		"fur-elise":                         1,
+		"merry-go-round-of-life":            2,
+		"cornfield-chase":                   3,
+		"clair-de-lune":                     4,
+		"nuvole-bianche":                    5,
 		"al-rozana":                         10,
 		"bint-el-shalabiya":                 11,
 		"fog-el-nakhel":                     12,

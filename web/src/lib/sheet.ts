@@ -69,7 +69,7 @@ export function decomposeRestDurations(beats: number): string[] {
   return out;
 }
 
-function durToVex(beats: number, allowTriplets = true) {
+export function durToVex(beats: number, allowTriplets = true) {
   if (beats >= 3.85) return { d: "w", dots: 0, triplet: false };
   if (beats >= 2.35) return { d: "hd", dots: 1, triplet: false };
   if (beats >= 1.85) return { d: "h", dots: 0, triplet: false };
@@ -78,6 +78,7 @@ function durToVex(beats: number, allowTriplets = true) {
   if (beats >= 0.65) return { d: "8d", dots: 1, triplet: false };
   if (beats >= 0.42) return { d: "8", dots: 0, triplet: false };
   if (allowTriplets && beats >= 0.28) return { d: "8", dots: 0, triplet: true };
+  if (beats < 0.19) return { d: "32", dots: 0, triplet: false };
   return { d: "16", dots: 0, triplet: false };
 }
 
@@ -127,7 +128,7 @@ function buildBarNotes(
   const baseCol = active ? (hand === "R" ? "#d6f2ea" : "#f5d7c6") : "rgba(189,181,167,0.26)";
   const out: BuiltNote[] = [];
 
-  if (onsets[0] - b0 >= 0.24) {
+  if (onsets[0] - b0 >= 0.2) {
     for (const rn of decomposeRests(onsets[0] - b0, clef)) {
       out.push({ vfNote: rn, triplet: false, isRest: true, meta: null });
     }
@@ -460,7 +461,7 @@ export function renderSheet(
     const lhPack = buildBarNotes(song, b, "L", "bass", opts.handFilter, beatsPerBar);
 
     if (opts.showChords) {
-      const ch = song.chords.find((c) => c.beat === b * beatsPerBar);
+      const ch = song.chords.find((c) => Math.abs(c.beat - b * beatsPerBar) < 0.05);
       if (ch && rhPack[0]) {
         const ann = new Annotation(ch.label)
           .setFont("Plus Jakarta Sans", 11.5, "600")

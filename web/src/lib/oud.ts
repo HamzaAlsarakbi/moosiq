@@ -139,6 +139,7 @@ export function formatQuarterNote(midi: number, sp?: string): string {
 
 export function parseTimeSig(timeSig?: string): TimeSigInfo {
   const s = (timeSig || "4/4").trim();
+  if (s === "3/8") return { num: 3, den: 8, beatsPerBar: 1.5, vexTimeSig: "3/8" };
   if (s === "10/8") return { num: 10, den: 8, beatsPerBar: 5, vexTimeSig: "10/8" };
   if (s === "2/4") return { num: 2, den: 4, beatsPerBar: 2, vexTimeSig: "2/4" };
   if (s === "3/4") return { num: 3, den: 4, beatsPerBar: 3, vexTimeSig: "3/4" };

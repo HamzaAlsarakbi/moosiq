@@ -71,10 +71,11 @@ test("resolveOudPosition maps open strings, first-position notes, quarter-tones,
   assert.deepEqual(resolveOudPosition(84), { courseIndex: 0, semitones: 12, midi: 72 });
 });
 
-test("parseTimeSig handles 4/4, 2/4, 3/4, 10/8, and default fallback", () => {
+test("parseTimeSig handles 4/4, 2/4, 3/4, 3/8, 10/8, and default fallback", () => {
   assert.deepEqual(parseTimeSig("4/4"), { num: 4, den: 4, beatsPerBar: 4, vexTimeSig: "4/4" });
   assert.deepEqual(parseTimeSig("2/4"), { num: 2, den: 4, beatsPerBar: 2, vexTimeSig: "2/4" });
   assert.deepEqual(parseTimeSig("3/4"), { num: 3, den: 4, beatsPerBar: 3, vexTimeSig: "3/4" });
+  assert.deepEqual(parseTimeSig("3/8"), { num: 3, den: 8, beatsPerBar: 1.5, vexTimeSig: "3/8" });
   assert.deepEqual(parseTimeSig("10/8"), { num: 10, den: 8, beatsPerBar: 5, vexTimeSig: "10/8" });
   assert.deepEqual(parseTimeSig(undefined), { num: 4, den: 4, beatsPerBar: 4, vexTimeSig: "4/4" });
   assert.deepEqual(parseTimeSig("invalid"), { num: 4, den: 4, beatsPerBar: 4, vexTimeSig: "4/4" });

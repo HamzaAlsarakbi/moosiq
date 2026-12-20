@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseSpellingToVex, parseTimeSig } from "./music.ts";
+import { beatStepForTimeSig, parseSpellingToVex, parseTimeSig } from "./music.ts";
 
 test("parseTimeSig defaults missing, empty, and malformed values to 4/4", () => {
   const def = { numBeats: 4, beatValue: 4, beatsPerBar: 4, label: "4/4" };
@@ -39,12 +39,36 @@ test("parseTimeSig parses 3/4, 4/4, 6/8, and 2/2 accurately", () => {
     beatsPerBar: 4,
     label: "2/2"
   });
+  assert.deepEqual(parseTimeSig("3/8"), {
+    numBeats: 3,
+    beatValue: 8,
+    beatsPerBar: 1.5,
+    label: "3/8"
+  });
   assert.deepEqual(parseTimeSig("10/8"), {
     numBeats: 10,
     beatValue: 8,
     beatsPerBar: 5,
     label: "10/8"
   });
+});
+
+test("beatStepForTimeSig aligns beat and barline steps across /4, /8, and /2 meters", () => {
+  const ts38 = parseTimeSig("3/8");
+  assert.equal(beatStepForTimeSig(ts38), 0.5);
+  assert.equal(beatStepForTimeSig(ts38) * ts38.numBeats, ts38.beatsPerBar);
+
+  const barlines38: number[] = [];
+  const step38 = beatStepForTimeSig(ts38);
+  for (let idx = 0; idx <= 9; idx++) {
+    if (idx % ts38.numBeats === 0) barlines38.push(idx * step38);
+  }
+  assert.deepEqual(barlines38, [0, 1.5, 3, 4.5]);
+
+  assert.equal(beatStepForTimeSig(parseTimeSig("4/4")), 1);
+  assert.equal(beatStepForTimeSig(parseTimeSig("3/4")), 1);
+  assert.equal(beatStepForTimeSig(parseTimeSig("10/8")), 0.5);
+  assert.equal(beatStepForTimeSig(parseTimeSig("2/2")), 2);
 });
 
 test("parseSpellingToVex preserves microtonal tokens and octaveShift for oud notation", () => {

@@ -3,7 +3,8 @@ import test from "node:test";
 import {
   resolveKeyAccidental,
   parseSpellingToVex,
-  decomposeRestDurations
+  decomposeRestDurations,
+  durToVex
 } from "./sheet.ts";
 
 test("resolveKeyAccidental covers standard sharp, flat, and neutral key signatures", () => {
@@ -65,4 +66,16 @@ test("decomposeRestDurations splits leading bar gaps into standard VexFlow rests
   assert.deepEqual(decomposeRestDurations(2.5), ["hr", "8r"]);
   assert.deepEqual(decomposeRestDurations(3), ["hr", "qr"]);
   assert.deepEqual(decomposeRestDurations(3.5), ["hr", "qr", "8r"]);
+});
+
+test("durToVex maps 32nd notes, 16th notes, triplets, and standard durations", () => {
+  assert.deepEqual(durToVex(0.125), { d: "32", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(0.1667), { d: "32", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(0.25), { d: "16", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(1 / 3), { d: "8", dots: 0, triplet: true });
+  assert.deepEqual(durToVex(1 / 3, false), { d: "16", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(0.5), { d: "8", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(0.75), { d: "8d", dots: 1, triplet: false });
+  assert.deepEqual(durToVex(1.0), { d: "q", dots: 0, triplet: false });
+  assert.deepEqual(durToVex(1.5), { d: "qd", dots: 1, triplet: false });
 });
