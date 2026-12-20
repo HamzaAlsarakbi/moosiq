@@ -9,9 +9,11 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	_ "modernc.org/sqlite"
 
+	"git.sarakbi-group.com/hamza/moosiq/internal/builtin"
 	"git.sarakbi-group.com/hamza/moosiq/internal/server"
 	"git.sarakbi-group.com/hamza/moosiq/internal/store"
 )
@@ -973,5 +976,437 @@ func TestPianoCourseBuiltinsSeededAndPracticeUpdatesBestAcc(t *testing.T) {
 	}
 	if !foundMastery {
 		t.Fatalf("expected piano-five-finger-c in mastery list, got %+v", h.Mastery)
+	}
+}
+
+func TestUpgradeExistingDatabaseSeedsAllBuiltins(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "moosiq.db")
+
+	// Construct a pre-upgrade SQLite DB (without songs.instrument) holding an existing user,
+	// passkey, device, practice history, 4 stale built-ins, a custom song, and a colliding fur-elise.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	now := time.Now().UTC().Unix()
+	_, err = rawDB.Exec(`
+CREATE TABLE users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	is_operator INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE passkeys (
+	id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	credential_json BLOB NOT NULL,
+	user_handle BLOB,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL
+);
+CREATE TABLE devices (
+	id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL,
+	last_action TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE songs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	slug TEXT NOT NULL UNIQUE,
+	owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	artist TEXT NOT NULL,
+	folder TEXT NOT NULL DEFAULT 'Library',
+	source TEXT NOT NULL DEFAULT 'Uploaded',
+	key_sig TEXT NOT NULL DEFAULT '',
+	vf_key TEXT NOT NULL DEFAULT '',
+	bpm REAL NOT NULL DEFAULT 90,
+	bars INTEGER NOT NULL DEFAULT 8,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	blob_sha256 TEXT NOT NULL,
+	is_builtin INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE practice_sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	song_slug TEXT NOT NULL,
+	song_title TEXT NOT NULL,
+	mode TEXT NOT NULL,
+	hand TEXT NOT NULL,
+	pedal INTEGER NOT NULL DEFAULT 0,
+	speed_pct INTEGER NOT NULL DEFAULT 100,
+	accuracy_pct INTEGER NOT NULL DEFAULT 0,
+	notes_hit INTEGER NOT NULL DEFAULT 0,
+	notes_total INTEGER NOT NULL DEFAULT 0,
+	instrument_sound TEXT NOT NULL DEFAULT 'Concert Grand Piano',
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("create legacy schema: %v", err)
+	}
+
+	writeLegacyBlob := func(payload map[string]any) (string, int64) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		hexSum := hex.EncodeToString(sum[:])
+		blobFile := filepath.Join(dir, "blobs", hexSum[:2], hexSum+".json")
+		if err := os.MkdirAll(filepath.Dir(blobFile), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blobFile, raw, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		return hexSum, int64(len(raw))
+	}
+
+	// Insert system user + two non-operator users.
+	if _, err := rawDB.Exec(
+		`INSERT INTO users (id, username, is_operator, created_at, last_seen_at) VALUES (1, 'moosiq', 0, ?, ?), (2, 'sara', 0, ?, ?), (3, 'omar', 0, ?, ?)`,
+		now, now, now, now, now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	// Existing passkey and device tokens for sara and omar.
+	saraTok := "mq_sara_existing_device_token_0001"
+	omarTok := "mq_omar_existing_device_token_0002"
+	if _, err := rawDB.Exec(
+		`INSERT INTO passkeys (id, user_id, name, credential_json, user_handle, created_at, last_used_at) VALUES ('pk-sara-1', 2, 'iPad', '{}', X'01020304', ?, ?)`,
+		now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO devices (id, user_id, name, token_hash, created_at, last_used_at, last_action) VALUES ('dev-sara', 2, 'sara-cli', ?, ?, ?, 'upload'), ('dev-omar', 3, 'omar-cli', ?, ?, ?, 'ls')`,
+		store.HashToken(saraTok), now, now, store.HashToken(omarTok), now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+
+	// Insert the 4 original built-ins with stale metadata and payloads.
+	for _, slug := range []string{"moonlight-sonata-1", "cornfield-chase", "clair-de-lune", "nuvole-bianche"} {
+		sha, sz := writeLegacyBlob(map[string]any{
+			"slug":   slug,
+			"title":  "Stale " + slug,
+			"artist": "Old Artist",
+			"bpm":    60,
+			"bars":   1,
+			"notes":  [][]any{{0, 1, 60, 1, 80, "C4"}},
+		})
+		if _, err := rawDB.Exec(
+			`INSERT INTO songs (slug, owner_id, title, artist, folder, source, key_sig, vf_key, bpm, bars, size_bytes, blob_sha256, is_builtin, created_at, updated_at)
+			 VALUES (?, 1, ?, 'Old Artist', 'Starter', 'Built-in', 'C major', 'C', 60, 1, ?, ?, 1, ?, ?)`,
+			slug, "Stale "+slug, sz, sha, now, now,
+		); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+
+	// Custom user-uploaded song that must survive upgrade untouched.
+	customSHA, customSize := writeLegacyBlob(map[string]any{
+		"slug":   "sara-custom-etude",
+		"title":  "Sara Custom Etude",
+		"artist": "Sara",
+		"folder": "My Songs",
+		"bpm":    96,
+		"bars":   2,
+		"notes":  [][]any{{0, 1, 64, 1, 85, "E4"}},
+	})
+	if _, err := rawDB.Exec(
+		`INSERT INTO songs (slug, owner_id, title, artist, folder, source, key_sig, vf_key, bpm, bars, size_bytes, blob_sha256, is_builtin, created_at, updated_at)
+		 VALUES ('sara-custom-etude', 2, 'Sara Custom Etude', 'Sara', 'My Songs', 'Uploaded', 'C major', 'C', 96, 2, ?, ?, 0, ?, ?)`,
+		customSize, customSHA, now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+
+	// User-uploaded song colliding with newly added built-in slug "fur-elise".
+	collideSHA, collideSize := writeLegacyBlob(map[string]any{
+		"slug":   "fur-elise",
+		"title":  "Sara Draft Fur Elise",
+		"artist": "Sara",
+		"folder": "My Songs",
+		"bpm":    90,
+		"bars":   1,
+		"notes":  [][]any{{0, 1, 76, 1, 80, "E5"}},
+	})
+	if _, err := rawDB.Exec(
+		`INSERT INTO songs (slug, owner_id, title, artist, folder, source, key_sig, vf_key, bpm, bars, size_bytes, blob_sha256, is_builtin, created_at, updated_at)
+		 VALUES ('fur-elise', 2, 'Sara Draft Fur Elise', 'Sara', 'My Songs', 'Uploaded', 'A minor', 'Am', 90, 1, ?, ?, 0, ?, ?)`,
+		collideSize, collideSHA, now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+
+	// Existing practice session referencing a built-in slug.
+	if _, err := rawDB.Exec(
+		`INSERT INTO practice_sessions (user_id, song_slug, song_title, mode, hand, pedal, speed_pct, accuracy_pct, notes_hit, notes_total, instrument_sound, duration_sec, created_at)
+		 VALUES (2, 'moonlight-sonata-1', 'Moonlight Sonata (1st Movement)', 'Train', 'Both', 1, 100, 88, 44, 50, 'Concert Grand Piano', 180, ?)`,
+		now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	// Reopen through store.Open + server.New (non-demo mode) to run migration and builtin seeding.
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen upgraded store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv, err := server.New(st, server.Config{
+		PublicURL:   "http://localhost:8080",
+		BuildNumber: "test",
+		BuildCommit: "fc5212f",
+		DemoMode:    false,
+	})
+	if err != nil {
+		t.Fatalf("new server after upgrade: %v", err)
+	}
+
+	// Assert GET /api/songs?scope=mine for existing non-operator user sara.
+	req := httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+	req.Header.Set("Authorization", "Bearer "+saraTok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/songs?scope=mine, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var saraSongs []store.SongSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &saraSongs); err != nil {
+		t.Fatal(err)
+	}
+
+	expectedBuiltins, err := builtin.Load()
+	if err != nil {
+		t.Fatalf("load embedded builtins: %v", err)
+	}
+	wantBuiltins := len(expectedBuiltins)
+	if wantBuiltins < 28 {
+		t.Fatalf("expected at least 28 embedded built-ins, got %d", wantBuiltins)
+	}
+
+	bySlug := map[string]store.SongSummary{}
+	builtinCount := 0
+	oudCount := 0
+	courseCount := 0
+	for _, s := range saraSongs {
+		bySlug[s.Slug] = s
+		if s.IsBuiltin {
+			builtinCount++
+			if s.Instrument == "oud" {
+				oudCount++
+			}
+			if s.Folder == "Piano Courses" {
+				courseCount++
+			}
+		}
+	}
+	if builtinCount != wantBuiltins {
+		t.Fatalf("expected %d built-in songs after upgrade, got %d (total=%d)", wantBuiltins, builtinCount, len(saraSongs))
+	}
+	if oudCount < 10 {
+		t.Fatalf("expected at least 10 built-in oud songs, got %d", oudCount)
+	}
+	if courseCount != 12 {
+		t.Fatalf("expected 12 built-in piano course lessons, got %d", courseCount)
+	}
+	for _, entry := range expectedBuiltins {
+		got, ok := bySlug[entry.Song.Slug]
+		if !ok || !got.IsBuiltin || got.Owner != "moosiq" {
+			t.Fatalf("expected built-in %s owned by moosiq, got ok=%v summary=%+v", entry.Song.Slug, ok, got)
+		}
+	}
+
+	// Colliding fur-elise must be promoted to builtin owned by moosiq.
+	fur, ok := bySlug["fur-elise"]
+	if !ok {
+		t.Fatal("missing fur-elise in sara's song list")
+	}
+	if !fur.IsBuiltin || fur.Owner != "moosiq" {
+		t.Fatalf("expected fur-elise promoted to builtin owned by moosiq, got builtin=%v owner=%q", fur.IsBuiltin, fur.Owner)
+	}
+
+	// Stale moonlight-sonata-1 must have updated metadata and retain practice bestAcc.
+	moon, ok := bySlug["moonlight-sonata-1"]
+	if !ok || moon.Title == "Stale moonlight-sonata-1" || moon.BestAcc != 88 {
+		t.Fatalf("expected refreshed moonlight-sonata-1 with bestAcc=88, got %+v", moon)
+	}
+
+	// Custom user song must be preserved with default piano instrument.
+	custom, ok := bySlug["sara-custom-etude"]
+	if !ok || custom.IsBuiltin || custom.Owner != "sara" || custom.Instrument != "piano" {
+		t.Fatalf("expected preserved custom song owned by sara with instrument=piano, got %+v", custom)
+	}
+
+	// Second non-operator user (omar) must also see all 28 built-ins including promoted fur-elise.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+	req.Header.Set("Authorization", "Bearer "+omarTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for omar /api/songs, got %d", rec.Code)
+	}
+	var omarSongs []store.SongSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &omarSongs); err != nil {
+		t.Fatal(err)
+	}
+	if len(omarSongs) != wantBuiltins {
+		t.Fatalf("expected omar to see all %d built-ins, got %d", wantBuiltins, len(omarSongs))
+	}
+	omarHasFur := false
+	for _, s := range omarSongs {
+		if s.Slug == "fur-elise" && s.IsBuiltin && s.Owner == "moosiq" {
+			omarHasFur = true
+		}
+	}
+	if !omarHasFur {
+		t.Fatal("expected omar to see promoted builtin fur-elise")
+	}
+
+	// Promoted fur-elise must be protected from DELETE (400 builtin_song).
+	req = httptest.NewRequest(http.MethodDelete, "/api/songs/fur-elise", nil)
+	req.Header.Set("Authorization", "Bearer "+saraTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("builtin_song")) {
+		t.Fatalf("expected 400 builtin_song on DELETE /api/songs/fur-elise, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Non-builtin user trying to overwrite another user's song or a built-in via overwrite=true must get 409.
+	overwriteBody, _ := json.Marshal(map[string]any{
+		"slug":   "fur-elise",
+		"title":  "Hijacked",
+		"artist": "Sara",
+		"bpm":    100,
+		"bars":   1,
+		"notes":  [][]any{{0, 1, 60, 1, 80, "C4"}},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/songs?overwrite=true", bytes.NewReader(overwriteBody))
+	req.Header.Set("Authorization", "Bearer "+saraTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 overwriting builtin fur-elise, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	otherOverwriteBody, _ := json.Marshal(map[string]any{
+		"slug":   "sara-custom-etude",
+		"title":  "Hijacked Custom",
+		"artist": "Omar",
+		"bpm":    100,
+		"bars":   1,
+		"notes":  [][]any{{0, 1, 60, 1, 80, "C4"}},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/songs?overwrite=true", bytes.NewReader(otherOverwriteBody))
+	req.Header.Set("Authorization", "Bearer "+omarTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 overwriting another user's song, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify updated built-in payloads and preserved custom song payload.
+	for _, tc := range []struct {
+		slug    string
+		timeSig string
+		vfKey   string
+	}{
+		{"merry-go-round-of-life", "3/4", "Gm"},
+		{"piano-five-finger-c", "4/4", "C"},
+	} {
+		req = httptest.NewRequest(http.MethodGet, "/api/songs/"+tc.slug, nil)
+		req.Header.Set("Authorization", "Bearer "+saraTok)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on /api/songs/%s, got %d", tc.slug, rec.Code)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["timeSig"] != tc.timeSig || payload["vfKey"] != tc.vfKey {
+			t.Fatalf("unexpected payload for %s: timeSig=%v vfKey=%v", tc.slug, payload["timeSig"], payload["vfKey"])
+		}
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/sara-custom-etude", nil)
+	req.Header.Set("Authorization", "Bearer "+saraTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on preserved custom song, got %d", rec.Code)
+	}
+
+	// Verify practice history, passkeys, and devices survived upgrade.
+	req = httptest.NewRequest(http.MethodGet, "/api/history", nil)
+	req.Header.Set("Authorization", "Bearer "+saraTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/history, got %d", rec.Code)
+	}
+	var hist store.HistorySummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &hist); err != nil {
+		t.Fatal(err)
+	}
+	if len(hist.Sessions) != 1 || hist.Sessions[0].SongSlug != "moonlight-sonata-1" || hist.Sessions[0].AccuracyPct != 88 {
+		t.Fatalf("expected preserved practice session, got %+v", hist.Sessions)
+	}
+	pks, err := st.ListPasskeys(2)
+	if err != nil || len(pks) != 1 || pks[0].ID != "pk-sara-1" {
+		t.Fatalf("expected preserved passkey, got %+v (err=%v)", pks, err)
+	}
+	devs, err := st.ListDevices(2)
+	if err != nil || len(devs) != 1 || devs[0].ID != "dev-sara" {
+		t.Fatalf("expected preserved device, got %+v (err=%v)", devs, err)
+	}
+
+	// Idempotent restart: calling server.New twice more leaves the exact same 28 built-ins.
+	for i := 0; i < 2; i++ {
+		srv2, err := server.New(st, server.Config{
+			PublicURL:   "http://localhost:8080",
+			BuildNumber: "test",
+			BuildCommit: "fc5212f",
+			DemoMode:    false,
+		})
+		if err != nil {
+			t.Fatalf("restart %d: %v", i+1, err)
+		}
+		req = httptest.NewRequest(http.MethodGet, "/api/songs?scope=mine", nil)
+		req.Header.Set("Authorization", "Bearer "+omarTok)
+		rec = httptest.NewRecorder()
+		srv2.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("restart %d /api/songs: %d", i+1, rec.Code)
+		}
+		var restartSongs []store.SongSummary
+		if err := json.Unmarshal(rec.Body.Bytes(), &restartSongs); err != nil {
+			t.Fatal(err)
+		}
+		if len(restartSongs) != wantBuiltins {
+			t.Fatalf("restart %d: expected %d built-ins, got %d", i+1, wantBuiltins, len(restartSongs))
+		}
 	}
 }

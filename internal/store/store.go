@@ -249,7 +249,10 @@ CREATE INDEX IF NOT EXISTS idx_songs_owner ON songs(owner_id);
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
-	return s.ensureColumn("passkeys", "user_handle", "BLOB")
+	if err := s.ensureColumn("passkeys", "user_handle", "BLOB"); err != nil {
+		return err
+	}
+	return s.ensureColumn("songs", "instrument", "TEXT NOT NULL DEFAULT 'piano'")
 }
 
 func (s *Store) ensureColumn(table, column, colType string) error {

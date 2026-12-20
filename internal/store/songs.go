@@ -167,18 +167,19 @@ func (s *Store) UpsertSong(ownerID int64, raw []byte, overwrite bool, isBuiltin 
 	now := time.Now().UTC()
 
 	var existingID, existingOwner int64
-	err = s.db.QueryRow(`SELECT id, owner_id FROM songs WHERE slug = ?`, song.Slug).Scan(&existingID, &existingOwner)
+	var existingBuiltin int
+	err = s.db.QueryRow(`SELECT id, owner_id, is_builtin FROM songs WHERE slug = ?`, song.Slug).Scan(&existingID, &existingOwner, &existingBuiltin)
 	if err == nil {
-		if existingOwner != ownerID && !isBuiltin {
+		if (existingOwner != ownerID || existingBuiltin == 1) && !isBuiltin {
 			return SongSummary{}, ErrConflict
 		}
 		if !overwrite {
 			return SongSummary{}, ErrConflict
 		}
 		_, err = s.db.Exec(`
-UPDATE songs SET title=?, artist=?, folder=?, instrument=?, source=?, key_sig=?, vf_key=?, bpm=?, bars=?, size_bytes=?, blob_sha256=?, updated_at=?
+UPDATE songs SET owner_id=?, is_builtin=?, title=?, artist=?, folder=?, instrument=?, source=?, key_sig=?, vf_key=?, bpm=?, bars=?, size_bytes=?, blob_sha256=?, updated_at=?
 WHERE id=?`,
-			song.Title, song.Artist, song.Folder, song.Instrument, song.Source, song.KeySig, song.VFKey,
+			ownerID, boolToInt(isBuiltin), song.Title, song.Artist, song.Folder, song.Instrument, song.Source, song.KeySig, song.VFKey,
 			song.BPM, song.Bars, int64(len(raw)), sha, now.Unix(), existingID,
 		)
 		if err != nil {

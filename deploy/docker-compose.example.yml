@@ -1,5 +1,5 @@
 # moosiq production stack behind a Cloudflare Tunnel, updated by Watchtower.
-# Copy to docker-compose.yml on the host and supply TUNNEL_TOKEN in .env next to it.
+# Copy to docker-compose.yml on the host and supply TUNNEL_TOKEN and PACKAGE_READ_TOKEN in .env next to it.
 
 services:
   moosiq:
@@ -74,6 +74,9 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     environment:
+      # A registry access token with read:package only, never the account password.
+      - REPO_USER=hamza
+      - REPO_PASS=${PACKAGE_READ_TOKEN}
       - DOCKER_API_VERSION=1.44
       - WATCHTOWER_CLEANUP=true
       - WATCHTOWER_INCLUDE_RESTARTING=true

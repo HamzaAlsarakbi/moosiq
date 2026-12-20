@@ -41,7 +41,7 @@ MOOSIQ_PUBLIC_URL=http://localhost:8080 MOOSIQ_DATA_DIR=./.data \
 
 ## Self-hosting with Docker Compose
 
-See [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) and [deploy/.env.example](deploy/.env.example) for the invite-only production stack behind a Cloudflare Tunnel with Watchtower updates.
+See [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) and [deploy/.env.example](deploy/.env.example) for the invite-only production stack behind a Cloudflare Tunnel with Watchtower updates. Set `PACKAGE_READ_TOKEN` in `.env` to a `read:package` token for `git.sarakbi-group.com` so Watchtower can pull `git.sarakbi-group.com/hamza/moosiq:main` when the registry requires authentication.
 
 ```bash
 # Create the initial operator account inside the running container
