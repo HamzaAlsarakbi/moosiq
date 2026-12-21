@@ -46,7 +46,7 @@ Deploy [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) as
 - `TUNNEL_TOKEN`: Cloudflare Zero Trust tunnel token routing `moosiq.hamzaalsarakbi.com` to `http://moosiq:8080`.
 - `PACKAGE_READ_TOKEN`: `read:package` token for `git.sarakbi-group.com` so Watchtower can pull `git.sarakbi-group.com/hamza/moosiq:main`.
 
-Keep the fixed volume name `moosiq-state` so SQLite data and song blobs persist across stack recreations. Watchtower runs with `WATCHTOWER_SCOPE=moosiq` and matching `com.centurylinklabs.watchtower.scope=moosiq` labels on `moosiq` and `watchtower`, so it updates `moosiq_app` without stopping other Watchtower instances on the same host.
+Keep the fixed volume name `moosiq-state` so SQLite data and song blobs persist across stack recreations. Watchtower runs with `WATCHTOWER_SCOPE=moosiq` and matching `com.centurylinklabs.watchtower.scope=moosiq` labels on `moosiq` and `watchtower`, so it updates `moosiq_app` without stopping other Watchtower instances on the same host. Every other Watchtower instance on the same host must also set its own `WATCHTOWER_SCOPE` (or `WATCHTOWER_SCOPE=none`) with matching `com.centurylinklabs.watchtower.scope` labels on its containers, because an unscoped Watchtower 1.7.1 stops and removes all other Watchtower containers on the host when it starts.
 
 ```bash
 # Create the initial operator account inside the running container
