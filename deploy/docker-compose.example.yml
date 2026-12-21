@@ -1,5 +1,6 @@
 # moosiq production stack behind a Cloudflare Tunnel, updated by Watchtower.
-# Copy to docker-compose.yml on the host and supply TUNNEL_TOKEN and PACKAGE_READ_TOKEN in .env next to it.
+# Deploy as a Portainer stack named "moosiq" (or standalone Docker Compose) with
+# TUNNEL_TOKEN and PACKAGE_READ_TOKEN set as stack environment variables (or in .env).
 
 services:
   moosiq:
@@ -23,6 +24,8 @@ services:
       - moosiq-state:/var/lib/moosiq
     networks:
       - moosiq-internal
+    labels:
+      - com.centurylinklabs.watchtower.scope=moosiq
     healthcheck:
       test: ["CMD", "/moosiq-server", "healthcheck"]
       interval: 30s
@@ -81,11 +84,14 @@ services:
       - WATCHTOWER_CLEANUP=true
       - WATCHTOWER_INCLUDE_RESTARTING=true
       - WATCHTOWER_POLL_INTERVAL=300
+      - WATCHTOWER_SCOPE=moosiq
     command: moosiq_app
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - moosiq-updates
+    labels:
+      - com.centurylinklabs.watchtower.scope=moosiq
     logging:
       driver: json-file
       options:

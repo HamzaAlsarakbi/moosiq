@@ -39,9 +39,14 @@ MOOSIQ_PUBLIC_URL=http://localhost:8080 MOOSIQ_DATA_DIR=./.data \
   go run ./cmd/moosiq-server bootstrap
 ```
 
-## Self-hosting with Docker Compose
+## Self-hosting with Portainer and Docker Compose
 
-See [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) and [deploy/.env.example](deploy/.env.example) for the invite-only production stack behind a Cloudflare Tunnel with Watchtower updates. Set `PACKAGE_READ_TOKEN` in `.env` to a `read:package` token for `git.sarakbi-group.com` so Watchtower can pull `git.sarakbi-group.com/hamza/moosiq:main` when the registry requires authentication.
+Deploy [deploy/docker-compose.example.yml](deploy/docker-compose.example.yml) as a standalone Portainer stack named `moosiq` on `warden` (or with standalone Docker Compose using [deploy/.env.example](deploy/.env.example)). Set two stack environment variables:
+
+- `TUNNEL_TOKEN`: Cloudflare Zero Trust tunnel token routing `moosiq.hamzaalsarakbi.com` to `http://moosiq:8080`.
+- `PACKAGE_READ_TOKEN`: `read:package` token for `git.sarakbi-group.com` so Watchtower can pull `git.sarakbi-group.com/hamza/moosiq:main`.
+
+Keep the fixed volume name `moosiq-state` so SQLite data and song blobs persist across stack recreations. Watchtower runs with `WATCHTOWER_SCOPE=moosiq` and matching `com.centurylinklabs.watchtower.scope=moosiq` labels on `moosiq` and `watchtower`, so it updates `moosiq_app` without stopping other Watchtower instances on the same host.
 
 ```bash
 # Create the initial operator account inside the running container
