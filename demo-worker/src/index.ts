@@ -1,6 +1,7 @@
 import moonlight from "../../internal/builtin/songs/moonlight-1.json";
 import furElise from "../../internal/builtin/songs/fur-elise.json";
 import merryGoRound from "../../internal/builtin/songs/merry-go-round-of-life.json";
+import infinityMasafetAman from "../../internal/builtin/songs/infinity-masafet-aman-outro.json";
 import cornfield from "../../internal/builtin/songs/cornfield-chase.json";
 import clair from "../../internal/builtin/songs/clair-de-lune.json";
 import nuvole from "../../internal/builtin/songs/nuvole-bianche.json";
@@ -54,6 +55,7 @@ const RAW_SONGS: RawSong[] = [
   moonlight as RawSong,
   furElise as RawSong,
   merryGoRound as RawSong,
+  infinityMasafetAman as RawSong,
   cornfield as RawSong,
   clair as RawSong,
   nuvole as RawSong,
@@ -89,6 +91,7 @@ const BEST_ACC: Record<string, number> = {
   "moonlight-sonata-1": 89,
   "fur-elise": 91,
   "merry-go-round-of-life": 92,
+  "infinity-masafet-aman-outro": 93,
   "cornfield-chase": 94,
   "clair-de-lune": 96,
   "nuvole-bianche": 97,
@@ -176,6 +179,7 @@ function demoHistory() {
       { slug: "moonlight-sonata-1", title: "Moonlight Sonata (1st Movement)", rh: 91, lh: 88, both: 86, pedal: 84, topSpeed: 100 },
       { slug: "fur-elise", title: "Für Elise (Bagatelle No. 25)", rh: 93, lh: 89, both: 91, pedal: 88, topSpeed: 100 },
       { slug: "merry-go-round-of-life", title: "Merry-Go-Round of Life (Howl's Moving Castle)", rh: 94, lh: 90, both: 92, pedal: 89, topSpeed: 100 },
+      { slug: "infinity-masafet-aman-outro", title: "Infinity (Masafet Aman Outro)", rh: 95, lh: 91, both: 93, pedal: 90, topSpeed: 100 },
       { slug: "cornfield-chase", title: "Cornfield Chase (Interstellar)", rh: 96, lh: 91, both: 94, pedal: 90, topSpeed: 105 },
       { slug: "clair-de-lune", title: "Clair de Lune (Opening Phrase)", rh: 98, lh: 95, both: 96, pedal: 92, topSpeed: 100 },
       { slug: "nuvole-bianche", title: "Nuvole Bianche (Theme)", rh: 99, lh: 96, both: 97, pedal: 95, topSpeed: 110 },

@@ -198,6 +198,26 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		t.Fatalf("expected non-empty notes in fur-elise payload")
 	}
 
+	// Operator can fetch infinity-masafet-aman-outro with 4/4 time signature and Em key signature.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/infinity-masafet-aman-outro", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for infinity-masafet-aman-outro, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var infPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &infPayload); err != nil {
+		t.Fatal(err)
+	}
+	if infPayload["timeSig"] != "4/4" || infPayload["vfKey"] != "Em" || infPayload["title"] != "Infinity (Masafet Aman Outro)" {
+		t.Fatalf("unexpected infinity-masafet-aman-outro metadata: title=%v timeSig=%v vfKey=%v", infPayload["title"], infPayload["timeSig"], infPayload["vfKey"])
+	}
+	infNotes, _ := infPayload["notes"].([]any)
+	if len(infNotes) == 0 {
+		t.Fatalf("expected non-empty notes in infinity-masafet-aman-outro payload")
+	}
+
 	// Member cannot access operator endpoint.
 	req = httptest.NewRequest(http.MethodGet, "/api/operator/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+memTok)

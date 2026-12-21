@@ -182,6 +182,9 @@ WHERE id=?`,
 			ownerID, boolToInt(isBuiltin), song.Title, song.Artist, song.Folder, song.Instrument, song.Source, song.KeySig, song.VFKey,
 			song.BPM, song.Bars, int64(len(raw)), sha, now.Unix(), existingID,
 		)
+		if err == nil && isBuiltin {
+			_, err = s.db.Exec(`DELETE FROM song_shares WHERE song_id=?`, existingID)
+		}
 		if err != nil {
 			return SongSummary{}, err
 		}
