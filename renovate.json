@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>hamza/ci",
+    "local>hamza/ci:docker-pin"
+  ],
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "packageRules": [
+    {
+      "description": "Keep floating :main tag for moosiq app image tracked by Watchtower",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "git.sarakbi-group.com/hamza/moosiq"
+      ],
+      "enabled": false
+    }
+  ]
+}
