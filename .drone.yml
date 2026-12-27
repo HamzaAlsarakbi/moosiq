@@ -19,12 +19,12 @@ trigger:
 
 steps:
   - name: scan-secrets
-    image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     commands:
       - trivy fs --scanners secret --exit-code 1 --no-progress --skip-dirs .git --skip-dirs web/node_modules --skip-dirs demo-worker/node_modules .
 
   - name: web-checks
-    image: node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    image: node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
     depends_on: [scan-secrets]
     commands:
       - cd web
@@ -34,7 +34,7 @@ steps:
       - npm run build
 
   - name: go-checks
-    image: golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
+    image: golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
     depends_on: [scan-secrets]
     environment:
       GOTOOLCHAIN: local
@@ -66,7 +66,7 @@ depends_on:
 
 steps:
   - name: publish-image
-    image: plugins/docker:21.3.7@sha256:133bd265957b580a8e47ed8959b37e6e89add57b63109cd263af17f6ecbcf3f7
+    image: plugins/docker:21.3.11@sha256:b6c8d379cc3ec59eaa7264e2d23d1e96a8c539e1b0bc8846213101ba5fe56b44
     settings:
       registry: git.sarakbi-group.com
       repo: git.sarakbi-group.com/hamza/moosiq
@@ -88,7 +88,7 @@ steps:
         from_secret: gitea_package_token
 
   - name: scan-image
-    image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     depends_on: [publish-image]
     environment:
       TRIVY_USERNAME: hamza
@@ -100,7 +100,7 @@ steps:
       - trivy image --image-src remote --scanners vuln --exit-code 1 --severity HIGH,CRITICAL --no-progress --skip-version-check --timeout 10m "git.sarakbi-group.com/hamza/moosiq@$$digest"
 
   - name: promote-main
-    image: ghcr.io/regclient/regctl:v0.11.7-alpine@sha256:e9e208e2420fbf9fd47ae24ad4dd4ac40089bd4ead05c1ecd763c43e24fd55b5
+    image: ghcr.io/regclient/regctl:v0.12.1-alpine@sha256:bf2e879cfff70af635d958c9ad7b7026453f7316545dc358a05715fe9d47c017
     depends_on: [scan-image]
     environment:
       REGISTRY_PASSWORD:
@@ -113,7 +113,7 @@ steps:
       - test "$$(regctl image digest git.sarakbi-group.com/hamza/moosiq:main)" = "$$digest"
 
   - name: deploy-demo-worker
-    image: node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    image: node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
     depends_on: [promote-main]
     environment:
       CLOUDFLARE_API_TOKEN:
