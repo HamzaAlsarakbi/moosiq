@@ -3,7 +3,7 @@ module git.sarakbi-group.com/hamza/moosiq
 go 1.27
 
 require (
-	github.com/fxamacker/cbor/v2 v2.9.4
+	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/sys v0.51.0
