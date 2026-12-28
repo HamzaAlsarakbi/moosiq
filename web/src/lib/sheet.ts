@@ -151,7 +151,7 @@ function buildBarNotes(
         uniqKeys.push(v);
       }
     }
-    const sn = new StaveNote({ clef, keys: uniqKeys.map((v) => v.key), duration: d, auto_stem: true });
+    const sn = new StaveNote({ clef, keys: uniqKeys.map((v) => v.key), duration: d, autoStem: true });
     uniqKeys.forEach((v, ki) => {
       if (v.drawAcc) sn.addModifier(new Accidental(v.drawAcc), ki);
     });
@@ -185,7 +185,7 @@ function buildBeamsAndTuplets(pack: BuiltNote[], beamColor: string) {
         const bm = new Beam(grp);
         bm.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
         beams.push(bm);
-        tuplets.push(new Tuplet(grp, { num_notes: 3, notes_occupied: 2 }));
+        tuplets.push(new Tuplet(grp, { numNotes: 3, notesOccupied: 2 }));
       } catch {
         // ignore degenerate groups
       }
@@ -284,7 +284,7 @@ function renderOudSheet(
     for (const n of barNotes) {
       const parsed = parseSpellingToVex(n.sp, n.midi, "", barAcc, 1);
       const { d, dots } = durToVex(n.dur, false);
-      const sn = new StaveNote({ clef: "treble", keys: [parsed.key], duration: d, auto_stem: true });
+      const sn = new StaveNote({ clef: "treble", keys: [parsed.key], duration: d, autoStem: true });
       if (parsed.drawAcc) sn.addModifier(new Accidental(parsed.drawAcc), 0);
       if (dots > 0) Dot.buildAndAttach([sn], { all: true });
       sn.setStyle({ fillStyle: "#d6f2ea", strokeStyle: "#d6f2ea" });
@@ -300,6 +300,7 @@ function renderOudSheet(
         lblEl.setAttribute("x", String(noteStartX));
         lblEl.setAttribute("y", String(staveY - 12));
         lblEl.setAttribute("fill", "#eab464");
+        lblEl.setAttribute("stroke", "none");
         lblEl.setAttribute("font-size", "11");
         lblEl.setAttribute("font-weight", "600");
         lblEl.setAttribute("font-family", "Plus Jakarta Sans, sans-serif");
@@ -309,7 +310,7 @@ function renderOudSheet(
     }
 
     if (vfNotes.length) {
-      const voice = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(vfNotes);
+      const voice = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables(vfNotes);
       // Generate beams before voice.draw so VexFlow suppresses individual flags on beamed 8th/16th notes.
       let beams: Beam[] = [];
       try {
@@ -338,7 +339,7 @@ function renderOudSheet(
     } else {
       const rest = new StaveNote({ clef: "treble", keys: ["b/4"], duration: "wr" });
       rest.setStyle({ fillStyle: "rgba(189,181,167,0.45)", strokeStyle: "rgba(189,181,167,0.45)" });
-      const voice = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables([rest]);
+      const voice = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables([rest]);
       new Formatter().joinVoices([voice]).format([voice], barInnerW);
       voice.draw(ctx, stave);
     }
@@ -347,6 +348,7 @@ function renderOudSheet(
     numEl.setAttribute("x", String(x + 6));
     numEl.setAttribute("y", String(staveY - 12));
     numEl.setAttribute("fill", "#857e72");
+    numEl.setAttribute("stroke", "none");
     numEl.setAttribute("font-size", "10");
     numEl.setAttribute("font-family", "JetBrains Mono, monospace");
     numEl.textContent = String(b + 1);
@@ -470,8 +472,8 @@ export function renderSheet(
       }
     }
 
-    const vR = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
-    const vL = new Voice({ num_beats: ts.numBeats, beat_value: ts.beatValue }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
+    const vR = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
+    const vL = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
     const btR = buildBeamsAndTuplets(rhPack, "#d6f2ea");
     const btL = buildBeamsAndTuplets(lhPack, "#f5d7c6");
 
@@ -494,6 +496,7 @@ export function renderSheet(
         el.setAttribute("x", String(dx));
         el.setAttribute("y", String(midY));
         el.setAttribute("fill", d.mark === "f" || d.mark === "mf" ? "#f3c969" : "#eab464");
+        el.setAttribute("stroke", "none");
         el.setAttribute("font-size", "13");
         el.setAttribute("font-style", "italic");
         el.setAttribute("font-weight", "700");
@@ -523,6 +526,7 @@ export function renderSheet(
           t.setAttribute("x", String(px1));
           t.setAttribute("y", String(py));
           t.setAttribute("fill", "#d99b4e");
+          t.setAttribute("stroke", "none");
           t.setAttribute("font-size", "11");
           t.setAttribute("font-style", "italic");
           t.setAttribute("font-weight", "600");
@@ -551,6 +555,7 @@ export function renderSheet(
     numEl.setAttribute("x", String(x + 6));
     numEl.setAttribute("y", "18");
     numEl.setAttribute("fill", "#857e72");
+    numEl.setAttribute("stroke", "none");
     numEl.setAttribute("font-size", "10");
     numEl.setAttribute("font-family", "JetBrains Mono, monospace");
     numEl.textContent = String(b + 1);

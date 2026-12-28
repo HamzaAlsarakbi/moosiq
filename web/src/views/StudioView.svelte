@@ -544,6 +544,8 @@
                 ? "#d6f2ea"
                 : "#f5d7c6"
               : "rgba(189,181,167,0.25)";
+      item.el.setAttribute("fill", col);
+      item.el.setAttribute("stroke", col);
       item.el.querySelectorAll("path,rect").forEach((el) => {
         el.setAttribute("fill", col);
         el.setAttribute("stroke", col);
