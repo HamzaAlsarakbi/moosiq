@@ -10,7 +10,7 @@
     "test": "node --test src/lib/pitch.test.ts src/lib/oud.test.ts src/lib/music.test.ts src/lib/audio-unlock.test.ts src/lib/sheet.test.ts src/lib/operator.test.ts"
   },
   "dependencies": {
-    "smplr": "^0.26.0",
+    "smplr": "^1.0.0",
     "vexflow": "^4.2.5"
   },
   "devDependencies": {
