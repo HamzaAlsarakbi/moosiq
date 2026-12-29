@@ -33,6 +33,17 @@
     detectPianoNotesPolyphonic,
     PolyphonicMicTracker
   } from "../lib/pitch";
+  import {
+    collectListenKeyHands,
+    getPianoKeyFill,
+    getPianoSheetHitColor,
+    getPianoSparkColor,
+    getPianoTileStyle,
+    resolvePressedKeyHand,
+    type KeyFillStyle,
+    type PianoHand,
+    type PressedKeyState
+  } from "../lib/piano-colors";
   import { findPianoLesson, isPianoCourseSlug } from "../lib/courses";
   import {
     renderSheet,
@@ -231,7 +242,7 @@
   let keyMap: Record<number, { midi: number; black: boolean; whiteIndex: number }> = {};
   let beat = -1.2;
   let waiting: NoteEvent[] = [];
-  let pressed: Record<number, number> = {};
+  let pressed: Record<number, PressedKeyState> = {};
   let sparks: { x: number; y: number; vx: number; vy: number; life: number; color: string }[] = [];
   let frame = 0;
   let lastTs = 0;
@@ -538,7 +549,9 @@
         : isListen
           ? "#3fb998"
           : allHit
-            ? "#6ee7b7"
+            ? oudMode
+              ? "#6ee7b7"
+              : getPianoSheetHitColor(item.hand)
             : act
               ? item.hand === "R"
                 ? "#d6f2ea"
@@ -729,31 +742,29 @@
         const tw = Math.max(8, kr.w - pad * 2);
         const isWait = waiting.includes(n);
 
-        let cTop = n.hand === "R" ? "#56d4b3" : "#ef946f";
-        let cBot = n.hand === "R" ? "#299578" : "#c85f39";
-        if (n.hit) { cTop = "#8cf2c9"; cBot = "#35be8b"; }
-        if (isWait) { cTop = "#fae095"; cBot = "#d99b4e"; }
-
-        const velNorm = Math.max(0, Math.min(1, ((n.vel || 80) - 24) / 94));
+        const tileStyle = getPianoTileStyle({
+          hand: n.hand,
+          hit: n.hit,
+          waiting: isWait,
+          active,
+          vel: n.vel
+        });
         const g = ctx.createLinearGradient(tx, yTop, tx, yBot);
-        g.addColorStop(0, cTop);
-        g.addColorStop(1, cBot);
+        g.addColorStop(0, tileStyle.top);
+        g.addColorStop(1, tileStyle.bottom);
         ctx.save();
-        ctx.globalAlpha = isWait ? 1 : active ? (n.hit ? 0.55 : 0.52 + velNorm * 0.48) : 0.18;
-        if (isWait) {
-          ctx.shadowColor = "rgba(243,201,105,0.75)";
-          ctx.shadowBlur = 14;
-        } else if (active && !n.hit && velNorm > 0.65) {
-          ctx.shadowColor = n.hand === "R" ? "rgba(86,212,179,0.55)" : "rgba(239,148,111,0.55)";
-          ctx.shadowBlur = 10;
+        ctx.globalAlpha = tileStyle.alpha;
+        if (tileStyle.shadowColor) {
+          ctx.shadowColor = tileStyle.shadowColor;
+          ctx.shadowBlur = tileStyle.shadowBlur;
         }
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.roundRect(tx, yTop, tw, tileH, 6);
         ctx.fill();
-        if (active && !n.hit && velNorm > 0.68) {
-          ctx.strokeStyle = "rgba(244,239,230,0.45)";
-          ctx.lineWidth = 1.2;
+        if (tileStyle.strokeColor) {
+          ctx.strokeStyle = tileStyle.strokeColor;
+          ctx.lineWidth = tileStyle.strokeWidth;
           ctx.stroke();
         }
         ctx.restore();
@@ -761,7 +772,7 @@
         if (showNames && tileH >= 18 && tw >= 16) {
           const labelY = Math.min(rollH - 12, yBot - 10);
           if (labelY >= yTop + 9) {
-            ctx.fillStyle = isWait ? "#1a1206" : "#0b0d0c";
+            ctx.fillStyle = tileStyle.labelColor;
             ctx.globalAlpha = active ? 0.92 : 0.45;
             ctx.font = "700 9.5px JetBrains Mono, monospace";
             ctx.textAlign = "center";
@@ -784,24 +795,39 @@
     }
 
     const waitSet = new Set(waiting.map((n) => n.midi));
-    const listenSet = new Set<number>();
-    if (mode === "listen") {
-      for (const n of song.notes) {
-        if (isNoteActive(n) && beat >= n.start && beat <= n.start + n.dur) listenSet.add(n.midi);
+    const listenHands =
+      mode === "listen"
+        ? collectListenKeyHands(song.notes, beat, hand)
+        : new Map<number, PianoHand | "both">();
+    const makeKeyFill = (r: { x: number; y: number; w: number; h: number }, kf: KeyFillStyle) => {
+      if (kf.horizontalSplit) {
+        const g = ctx!.createLinearGradient(r.x, 0, r.x + r.w, 0);
+        g.addColorStop(0, kf.stops[0]);
+        g.addColorStop(0.49, kf.stops[0]);
+        g.addColorStop(0.51, kf.stops[1]);
+        g.addColorStop(1, kf.stops[1]);
+        return g;
       }
-    }
+      const g = ctx!.createLinearGradient(0, r.y, 0, r.y + r.h);
+      g.addColorStop(0, kf.stops[0]);
+      g.addColorStop(1, kf.stops[1]);
+      return g;
+    };
 
     for (const m of whiteKeys) {
       const r = getKeyRect(m, w, rollH, kbH);
-      const isDown = (pressed[m] || 0) > now;
+      const down = pressed[m];
+      const isDown = Boolean(down && down.until > now);
       const isWait = waitSet.has(m);
-      const isListen = listenSet.has(m);
-      const wg = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
-      if (isDown) { wg.addColorStop(0, "#8cf2c9"); wg.addColorStop(1, "#3fb998"); }
-      else if (isWait) { wg.addColorStop(0, "#fce6a6"); wg.addColorStop(1, "#d99b4e"); }
-      else if (isListen) { wg.addColorStop(0, "#9be8d3"); wg.addColorStop(1, "#3fb998"); }
-      else { wg.addColorStop(0, "#f7f3eb"); wg.addColorStop(1, "#e1dacd"); }
-      ctx.fillStyle = wg;
+      const listenHand = listenHands.get(m) ?? null;
+      const kf = getPianoKeyFill({
+        black: false,
+        isDown,
+        downHand: isDown ? down.hand : null,
+        isWait,
+        listenHand
+      });
+      ctx.fillStyle = makeKeyFill(r, kf);
       ctx.beginPath();
       ctx.roundRect(r.x + 0.6, r.y, r.w - 1.2, r.h - 2, [0, 0, 5, 5]);
       ctx.fill();
@@ -810,7 +836,7 @@
       ctx.stroke();
 
       if (m % 12 === 0 || isWait) {
-        ctx.fillStyle = isDown || isListen ? "#091511" : isWait ? "#1a1206" : "#6b655a";
+        ctx.fillStyle = kf.labelColor;
         ctx.font = (isWait ? "700" : "600") + " 9.5px JetBrains Mono, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
@@ -821,15 +847,18 @@
     for (let m = minMidi; m <= maxMidi; m++) {
       if (!keyMap[m]?.black) continue;
       const r = getKeyRect(m, w, rollH, kbH);
-      const isDown = (pressed[m] || 0) > now;
+      const down = pressed[m];
+      const isDown = Boolean(down && down.until > now);
       const isWait = waitSet.has(m);
-      const isListen = listenSet.has(m);
-      const bg = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
-      if (isDown) { bg.addColorStop(0, "#6ee7b7"); bg.addColorStop(1, "#258c6c"); }
-      else if (isWait) { bg.addColorStop(0, "#f3c969"); bg.addColorStop(1, "#b87d35"); }
-      else if (isListen) { bg.addColorStop(0, "#56d4b3"); bg.addColorStop(1, "#299578"); }
-      else { bg.addColorStop(0, "#272a28"); bg.addColorStop(1, "#0d0f0e"); }
-      ctx.fillStyle = bg;
+      const listenHand = listenHands.get(m) ?? null;
+      const kf = getPianoKeyFill({
+        black: true,
+        isDown,
+        downHand: isDown ? down.hand : null,
+        isWait,
+        listenHand
+      });
+      ctx.fillStyle = makeKeyFill(r, kf);
       ctx.beginPath();
       ctx.roundRect(r.x, r.y, r.w, r.h, [0, 0, 5, 5]);
       ctx.fill();
@@ -903,7 +932,6 @@
       }
     } else {
       if (midi < minMidi || midi > maxMidi) return;
-      pressed[midi] = performance.now() + (source === "midi" ? 4000 : 280);
       micLevel = 0.92;
       micHeard = `${source === "midi" ? "MIDI" : source === "mic" ? "Mic" : "Key"}: ${midiName(midi)}`;
       const ped = userPedalDown || (mode === "listen" && autoPedalDown);
@@ -913,23 +941,39 @@
       }
     }
 
+    let matched = false;
+    let matchedHand: PianoHand | null = null;
     if (mode === "train") {
-      let matched = false;
       for (const n of song.notes) {
         if (!isNoteActive(n) || n.hit || Math.abs(n.midi - qMidi) >= 0.01) continue;
         if (n.start <= beat + 0.62 && n.start >= beat - 0.18) {
           n.hit = true;
           matched = true;
+          matchedHand = n.hand;
           hitsCount++;
-          if (!oudMode) spawnSpark(midi, "#6ee7b7");
+          if (!oudMode) spawnSpark(midi, getPianoSparkColor(n.hand));
           break;
         }
       }
-      if (matched) {
-        recomputeWaiting();
-        syncHud();
-        if (!isSheetHidden(view, oudMode)) syncSheetLive();
-      }
+    }
+    if (!oudMode) {
+      const pressedHand = resolvePressedKeyHand({
+        midi,
+        matchedHand,
+        handFilter: hand,
+        notes: song.notes,
+        waiting,
+        beat
+      });
+      pressed[midi] = {
+        until: performance.now() + (source === "midi" ? 4000 : 280),
+        hand: pressedHand
+      };
+    }
+    if (matched) {
+      recomputeWaiting();
+      syncHud();
+      if (!isSheetHidden(view, oudMode)) syncSheetLive();
     }
     if (!oudMode) drawCanvas();
   }
@@ -1103,7 +1147,19 @@
         }
         if (held.length > 0) {
           for (const m of held) {
-            pressed[m] = Math.max(pressed[m] || 0, now + 95);
+            const cur = pressed[m];
+            const heldHand =
+              cur && cur.until > now
+                ? cur.hand
+                : resolvePressedKeyHand({
+                    midi: m,
+                    matchedHand: null,
+                    handFilter: hand,
+                    notes: song.notes,
+                    waiting,
+                    beat
+                  });
+            pressed[m] = { until: Math.max(cur?.until || 0, now + 95), hand: heldHand };
           }
           micHeard = held.map((m) => midiName(m)).join(" + ");
         } else if (rms < 0.008) {
@@ -1197,7 +1253,7 @@
                   vel = Math.max(24, Math.min(115, Math.round(vel + (Math.random() - 0.5) * 4)));
                 }
                 playNoteSound(instId, n.midi, Math.max(0.35, n.dur / bps), vel, autoPedalDown, delay);
-                spawnSpark(n.midi, n.hand === "R" ? "#3fb998" : "#e07b53");
+                spawnSpark(n.midi, getPianoSparkColor(n.hand));
               }
             }
           }
@@ -1582,7 +1638,7 @@
                   triggerUserMidi(d1, d2, "midi");
                 } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
                   if (pressed[d1]) {
-                    pressed[d1] = 0;
+                    delete pressed[d1];
                     drawCanvas();
                   }
                 } else if (cmd === 0xb0 && d1 === 64) {
@@ -1980,7 +2036,7 @@
             <span><span class="sw" style="background:var(--rh)"></span>Right hand</span>
             <span><span class="sw" style="background:var(--lh)"></span>Left hand</span>
             <span><span class="sw" style="background:var(--ped)"></span>Sustain pedal</span>
-            <span><span class="sw" style="background:var(--go)"></span>Hit</span>
+            <span><span class="sw-pair"><span class="sw sw-hit-rh"></span><span class="sw sw-hit-lh"></span></span>Hit</span>
           </div>
           <span>Click keys, press A-K, hold Shift for sustain pedal, or tap Enter for continuous flow.</span>
         {/if}
