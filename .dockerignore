@@ -10,3 +10,4 @@ skill
 *.db
 *.db-wal
 *.db-shm
+assets
