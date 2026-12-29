@@ -255,7 +255,81 @@ def verify_score(
     notes_count_ok = isinstance(notes, list) and 1 <= len(notes) <= 50000
     add_check("notes_count", notes_count_ok, f"{len(notes) if isinstance(notes, list) else 0} notes")
 
-    max_beat = (bars * bpb) if bars_ok else 0.0
+    # Optional timeSigMap and keySigMap validation & per-bar layout
+    time_sig_map = data.get("timeSigMap")
+    ts_map_issues = []
+    ts_by_bar: dict[int, float] = {}
+    if time_sig_map is not None:
+        if not isinstance(time_sig_map, list) or len(time_sig_map) == 0:
+            ts_map_issues.append("timeSigMap must be a non-empty list when provided")
+        else:
+            prev_bar = 0
+            for idx, entry in enumerate(time_sig_map):
+                if not isinstance(entry, dict) or not _is_int(entry.get("bar")) or not isinstance(entry.get("timeSig"), str):
+                    ts_map_issues.append(f"timeSigMap[{idx}] invalid entry")
+                    continue
+                ebar = entry["bar"]
+                if bars_ok and not (1 <= ebar <= bars):
+                    ts_map_issues.append(f"timeSigMap[{idx}].bar {ebar} outside 1..{bars}")
+                if ebar <= prev_bar:
+                    ts_map_issues.append(f"timeSigMap[{idx}].bar {ebar} not > previous {prev_bar}")
+                try:
+                    _, _, ebpb = parse_time_sig(entry["timeSig"])
+                    ts_by_bar[ebar] = ebpb
+                except ValueError as exc:
+                    ts_map_issues.append(f"timeSigMap[{idx}]: {exc}")
+                prev_bar = ebar
+        add_check(
+            "timeSigMap",
+            len(ts_map_issues) == 0,
+            f"{len(time_sig_map) if isinstance(time_sig_map, list) else 0} entries"
+            if not ts_map_issues
+            else f"{len(ts_map_issues)} issue(s) (e.g. {ts_map_issues[0]})",
+        )
+
+    key_sig_map = data.get("keySigMap")
+    ks_map_issues = []
+    ks_by_bar: dict[int, str] = {}
+    if key_sig_map is not None:
+        if not isinstance(key_sig_map, list) or len(key_sig_map) == 0:
+            ks_map_issues.append("keySigMap must be a non-empty list when provided")
+        else:
+            prev_bar = 0
+            for idx, entry in enumerate(key_sig_map):
+                if not isinstance(entry, dict) or not _is_int(entry.get("bar")) or not isinstance(entry.get("vfKey"), str):
+                    ks_map_issues.append(f"keySigMap[{idx}] invalid entry")
+                    continue
+                ebar = entry["bar"]
+                evf = entry["vfKey"].strip()
+                if bars_ok and not (1 <= ebar <= bars):
+                    ks_map_issues.append(f"keySigMap[{idx}].bar {ebar} outside 1..{bars}")
+                if ebar <= prev_bar:
+                    ks_map_issues.append(f"keySigMap[{idx}].bar {ebar} not > previous {prev_bar}")
+                if evf not in KEY_ACCIDENTALS:
+                    ks_map_issues.append(f"keySigMap[{idx}].vfKey {evf!r} unsupported")
+                else:
+                    ks_by_bar[ebar] = evf
+                prev_bar = ebar
+        add_check(
+            "keySigMap",
+            len(ks_map_issues) == 0,
+            f"{len(key_sig_map) if isinstance(key_sig_map, list) else 0} entries"
+            if not ks_map_issues
+            else f"{len(ks_map_issues)} issue(s) (e.g. {ks_map_issues[0]})",
+        )
+
+    bar_starts: list[float] = []
+    if bars_ok:
+        cur_bpb = ts_by_bar.get(1, bpb)
+        cursor = 0.0
+        for bar_num in range(1, bars + 1):
+            if bar_num > 1 and bar_num in ts_by_bar:
+                cur_bpb = ts_by_bar[bar_num]
+            bar_starts.append(cursor)
+            cursor += cur_bpb
+        max_beat = cursor
+    else:
+        max_beat = 0.0
 
     # 2. Key & pitch spellings
     vf_key = data.get("vfKey")
@@ -465,9 +539,14 @@ def verify_score(
                 chord_issues.append(f"chords[{idx}] beat {cb} outside [0, {max_beat})")
             if prev_cb is not None and cb <= prev_cb:
                 chord_issues.append(f"chords[{idx}] beat {cb} not > previous {prev_cb}")
-            nearest_bar = round(cb / bpb) * bpb
-            if abs(cb - nearest_bar) > 1e-4:
-                chord_issues.append(f"chords[{idx}] beat {cb} not aligned to bar downbeat (bpb={bpb:g})")
+            if bar_starts:
+                aligned = any(abs(cb - bs) <= 1e-4 for bs in bar_starts)
+                if not aligned:
+                    chord_issues.append(f"chords[{idx}] beat {cb} not aligned to any bar downbeat")
+            else:
+                nearest_bar = round(cb / bpb) * bpb
+                if abs(cb - nearest_bar) > 1e-4:
+                    chord_issues.append(f"chords[{idx}] beat {cb} not aligned to bar downbeat (bpb={bpb:g})")
             prev_cb = cb
             valid_chords.append((cb, c["label"].strip()))
     add_check(

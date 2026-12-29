@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beatStepForTimeSig, parseSpellingToVex, parseTimeSig } from "./music.ts";
+import { barAtBeat, beatStepForTimeSig, buildBarLayout, parseSpellingToVex, parseTimeSig } from "./music.ts";
 
 test("parseTimeSig defaults missing, empty, and malformed values to 4/4", () => {
   const def = { numBeats: 4, beatValue: 4, beatsPerBar: 4, label: "4/4" };
@@ -115,4 +115,96 @@ test("parseSpellingToVex preserves C#m and Am sharp-key behavior", () => {
   assert.deepEqual(parseSpellingToVex("A4", 69, "Am", am), { key: "a/4", drawAcc: null });
   assert.deepEqual(parseSpellingToVex("G#4", 68, "Am", am), { key: "g#/4", drawAcc: "#" });
   assert.deepEqual(parseSpellingToVex("", 61, "Am", am), { key: "c#/4", drawAcc: "#" });
+});
+
+test("buildBarLayout without maps matches constant beatsPerBar across 4/4, 3/4, 3/8, and 10/8", () => {
+  for (const [ts, bpb, step] of [
+    ["4/4", 4, 1],
+    ["3/4", 3, 1],
+    ["3/8", 1.5, 0.5],
+    ["10/8", 5, 0.5]
+  ] as const) {
+    const layout = buildBarLayout(6, ts, undefined, "C", undefined);
+    assert.equal(layout.bars.length, 6);
+    assert.equal(layout.totalBeats, 6 * bpb);
+    for (let i = 0; i < 6; i++) {
+      const bar = layout.bars[i];
+      assert.equal(bar.bar, i + 1);
+      assert.equal(bar.startBeat, i * bpb);
+      assert.equal(bar.endBeat, (i + 1) * bpb);
+      assert.equal(bar.beatsPerBar, bpb);
+      assert.equal(bar.beatStep, step);
+      assert.equal(bar.timeSig.label, ts);
+      assert.equal(bar.vfKey, "C");
+      assert.equal(bar.timeSigChanged, false);
+      assert.equal(bar.keySigChanged, false);
+    }
+  }
+});
+
+test("buildBarLayout and barAtBeat handle mid-song meter and key signature changes", () => {
+  const layout = buildBarLayout(
+    16,
+    "4/4",
+    [
+      { bar: 1, timeSig: "4/4" },
+      { bar: 13, timeSig: "3/4" }
+    ],
+    "C",
+    [
+      { bar: 1, vfKey: "C", keySig: "C major" },
+      { bar: 13, vfKey: "F#m", keySig: "F# minor" }
+    ]
+  );
+
+  // Bars 1..12: 12 * 4 = 48 beats; bars 13..16: 4 * 3 = 12 beats => total 60
+  assert.equal(layout.bars.length, 16);
+  assert.equal(layout.totalBeats, 60);
+
+  // Bar 1 opening
+  assert.equal(layout.bars[0].startBeat, 0);
+  assert.equal(layout.bars[0].endBeat, 4);
+  assert.equal(layout.bars[0].timeSigChanged, false);
+  assert.equal(layout.bars[0].keySigChanged, false);
+  assert.equal(layout.bars[0].vfKey, "C");
+
+  // Bar 12 last 4/4 bar
+  assert.equal(layout.bars[11].startBeat, 44);
+  assert.equal(layout.bars[11].endBeat, 48);
+  assert.equal(layout.bars[11].timeSig.label, "4/4");
+  assert.equal(layout.bars[11].vfKey, "C");
+
+  // Bar 13 transition bar
+  const b13 = layout.bars[12];
+  assert.equal(b13.bar, 13);
+  assert.equal(b13.startBeat, 48);
+  assert.equal(b13.endBeat, 51);
+  assert.equal(b13.beatsPerBar, 3);
+  assert.equal(b13.beatStep, 1);
+  assert.equal(b13.timeSig.label, "3/4");
+  assert.equal(b13.vfKey, "F#m");
+  assert.equal(b13.prevVfKey, "C");
+  assert.equal(b13.timeSigChanged, true);
+  assert.equal(b13.keySigChanged, true);
+
+  // Bar 14 continues 3/4 and F#m without change flags
+  const b14 = layout.bars[13];
+  assert.equal(b14.startBeat, 51);
+  assert.equal(b14.endBeat, 54);
+  assert.equal(b14.timeSigChanged, false);
+  assert.equal(b14.keySigChanged, false);
+  assert.equal(b14.vfKey, "F#m");
+  assert.equal(b14.prevVfKey, "F#m");
+
+  // Boundary lookups
+  assert.equal(barAtBeat(layout, -1).bar, 1);
+  assert.equal(barAtBeat(layout, 0).bar, 1);
+  assert.equal(barAtBeat(layout, 3.99).bar, 1);
+  assert.equal(barAtBeat(layout, 4).bar, 2);
+  assert.equal(barAtBeat(layout, 47.99).bar, 12);
+  assert.equal(barAtBeat(layout, 48).bar, 13);
+  assert.equal(barAtBeat(layout, 50.99).bar, 13);
+  assert.equal(barAtBeat(layout, 51).bar, 14);
+  assert.equal(barAtBeat(layout, 60).bar, 16);
+  assert.equal(barAtBeat(layout, 999).bar, 16);
 });

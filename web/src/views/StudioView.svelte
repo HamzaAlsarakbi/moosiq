@@ -21,7 +21,7 @@
     type AudioStatus,
     type OudSustainMode
   } from "../lib/audio";
-  import { beatStepForTimeSig, parseTimeSig } from "../lib/music";
+  import { barAtBeat, buildBarLayout, parseTimeSig, type BarLayout } from "../lib/music";
   import {
     formatQuarterNote,
     resolveOudPosition,
@@ -140,8 +140,21 @@
   let song = $state<SongPayload | null>(null);
   let loadErr = $state("");
   const isOud = $derived(song?.instrument === "oud");
-  const timeSigInfo = $derived(parseTimeSig(song?.timeSig));
-  const beatsPerBar = $derived(timeSigInfo.beatsPerBar);
+  const barLayout = $derived<BarLayout | null>(
+    song ? buildBarLayout(song.bars, song.timeSig, song.timeSigMap, song.vfKey, song.keySigMap) : null
+  );
+  const meterSummary = $derived.by(() => {
+    if (!song) return "";
+    if (song.timeSigMap?.length) {
+      const seq: string[] = [];
+      for (const entry of song.timeSigMap) {
+        const lbl = parseTimeSig(entry.timeSig).label;
+        if (seq[seq.length - 1] !== lbl) seq.push(lbl);
+      }
+      if (seq.length > 1) return seq.join(" → ");
+    }
+    return song.timeSig || "";
+  });
 
   let view = $state<StudioViewMode>("tiles");
   let mode = $state<"train" | "listen">("train");
@@ -246,7 +259,7 @@
   let sparks: { x: number; y: number; vx: number; vy: number; life: number; color: string }[] = [];
   let frame = 0;
   let lastTs = 0;
-  let lastMetroBeat = -99;
+  let lastMetroKey = "";
   let userPedalDown = false;
   let autoPedalDown = false;
   let micLevel = 0;
@@ -310,6 +323,11 @@
     return oudMode ? v === "neck" : v === "tiles";
   }
 
+  function getLayout(s: SongPayload): BarLayout {
+    if (s === song && barLayout) return barLayout;
+    return buildBarLayout(s.bars, s.timeSig, s.timeSigMap, s.vfKey, s.keySigMap);
+  }
+
   function getCurrentBpm(s: SongPayload, b: number) {
     if (!rubato || !s.tempoMap?.length) return s.bpm;
     const map = s.tempoMap;
@@ -328,8 +346,9 @@
         }
       }
     }
-    const bpb = parseTimeSig(s.timeSig).beatsPerBar;
-    const inBar = ((b % bpb) + bpb) % bpb;
+    const barInfo = barAtBeat(getLayout(s), Math.max(0, b));
+    const bpb = barInfo.beatsPerBar;
+    const inBar = (((b - barInfo.startBeat) % bpb) + bpb) % bpb;
     const breath = Math.sin((inBar / bpb) * Math.PI) * 1.4 - 0.5;
     return Math.max(24, base + breath);
   }
@@ -401,7 +420,7 @@
   function syncHud() {
     if (!song) return;
     const oudMode = song.instrument === "oud";
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const layout = getLayout(song);
     const spd = speedPct / 100;
     const liveBpm = getCurrentBpm(song, Math.max(0, beat)) * spd;
     const baseBpm = song.bpm * spd;
@@ -445,10 +464,10 @@
     pedalCueVisual = playing && isPedalExpectedAt(beat);
     micLevelPct = Math.round(micLevel * 100);
 
-    const totalBeats = song.bars * bpb;
+    const totalBeats = layout.totalBeats;
     const clamped = Math.max(0, Math.min(totalBeats, beat));
-    curBarDisplay = Math.min(song.bars, Math.floor(clamped / bpb) + 1);
-    scrubPct = (clamped / totalBeats) * 100;
+    curBarDisplay = barAtBeat(layout, clamped).bar;
+    scrubPct = totalBeats > 0 ? (clamped / totalBeats) * 100 : 0;
     const bps = (song.bpm / 60) * spd;
     scrubTimeText = `Bar ${curBarDisplay} / ${song.bars} · ${fmtTime(clamped / bps)} / ${fmtTime(totalBeats / bps)}`;
 
@@ -507,11 +526,12 @@
   function syncSheetLive() {
     if (!song || !vfCursorEl || !vfMeasures.length || !vfStageEl) return;
     const oudMode = song.instrument === "oud";
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const layout = getLayout(song);
     const b = Math.max(0, beat);
+    const mBar = barAtBeat(layout, b);
+    const curBarNum = mBar.bar;
 
     if (oudMode || song.bars > 8) {
-      const curBarNum = Math.min(song.bars, Math.floor(b / bpb) + 1);
       const targetPage = Math.min(Math.ceil(song.bars / 4) - 1, Math.floor((curBarNum - 1) / 4));
       if (targetPage !== sheetPage) {
         sheetPage = targetPage;
@@ -527,9 +547,9 @@
       const xSvg = computeOudCursorSvgX(b);
       vfCursorEl.style.transform = `translateX(${(xSvg * scaleX).toFixed(1)}px)`;
     } else {
-      const curBarNum = Math.min(song.bars, Math.floor(b / bpb) + 1);
       const m = vfMeasures.find((x) => x.bar === curBarNum) || vfMeasures[0];
-      const frac = Math.min(1, Math.max(0, (b - (m.bar - 1) * bpb) / bpb));
+      const boxBar = layout.bars[m.bar - 1] || mBar;
+      const frac = Math.min(1, Math.max(0, (b - boxBar.startBeat) / boxBar.beatsPerBar));
       const cx = m.x + frac * (m.w - 8);
       vfCursorEl.style.transform = `translateX(${cx}px)`;
     }
@@ -585,8 +605,7 @@
 
   function drawCanvas() {
     if (isOud || !ctx || !w || !h || !song) return;
-    const ts = parseTimeSig(song.timeSig);
-    const bpb = ts.beatsPerBar;
+    const layout = getLayout(song);
     const sheetOnly = view === "sheet";
     const kbH = sheetOnly ? h - 4 : Math.round(h * 0.31);
     const rollH = h - kbH;
@@ -667,46 +686,69 @@
         ctx.stroke();
       }
 
-      const beatStep = beatStepForTimeSig(ts);
-      const firstIdx = Math.floor(beat / beatStep);
-      const lastIdx = Math.ceil((beat + beatsVisible + 1) / beatStep);
-      const maxIdx = Math.round((song.bars * bpb) / beatStep);
-      for (let idx = firstIdx; idx <= lastIdx; idx++) {
-        if (idx < 0 || idx > maxIdx) continue;
-        const b = idx * beatStep;
-        const isBarline = idx % ts.numBeats === 0;
-        const y = rollH - (b - beat) * pxPerBeat;
-        ctx.strokeStyle = isBarline ? "rgba(236,224,200,0.22)" : "rgba(236,224,200,0.065)";
-        ctx.beginPath();
-        ctx.moveTo(pedW, y);
-        ctx.lineTo(w, y);
-        ctx.stroke();
-        if (isBarline && idx < maxIdx) {
-          const barNum = Math.round(b / bpb) + 1;
+      const visStart = beat - 1;
+      const visEnd = beat + beatsVisible + 1;
+      for (const barInfo of layout.bars) {
+        if (barInfo.endBeat < visStart) continue;
+        if (barInfo.startBeat > visEnd) break;
+        const yBar = rollH - (barInfo.startBeat - beat) * pxPerBeat;
+        if (yBar >= -20 && yBar <= rollH + 20) {
+          ctx.strokeStyle = barInfo.timeSigChanged ? "rgba(234,180,100,0.42)" : "rgba(236,224,200,0.22)";
+          ctx.beginPath();
+          ctx.moveTo(pedW, yBar);
+          ctx.lineTo(w, yBar);
+          ctx.stroke();
+
           ctx.fillStyle = "rgba(189,181,167,0.48)";
           ctx.font = "500 10.5px JetBrains Mono, monospace";
           ctx.textAlign = "left";
           ctx.textBaseline = "bottom";
-          ctx.fillText("Bar " + barNum, pedW + 8, y - 4);
+          const barLbl = "Bar " + barInfo.bar;
+          ctx.fillText(barLbl, pedW + 8, yBar - 4);
+          let nextLabelX = pedW + 52;
+          if (barInfo.timeSigChanged) {
+            ctx.fillStyle = "#eab464";
+            ctx.font = "600 10.5px JetBrains Mono, monospace";
+            ctx.fillText(barInfo.timeSig.label, nextLabelX, yBar - 4);
+            nextLabelX += 32;
+          }
           if (showChords) {
-            const ch = song.chords.find((c) => Math.abs(c.beat - b) < 0.05);
+            const ch = song.chords.find((c) => Math.abs(c.beat - barInfo.startBeat) < 0.05);
             if (ch) {
               ctx.fillStyle = "#eab464";
               ctx.font = "600 12px Plus Jakarta Sans, sans-serif";
-              ctx.fillText(ch.label, pedW + 52, y - 4);
+              ctx.fillText(ch.label, nextLabelX, yBar - 4);
             }
           }
           if (song.dynamics) {
-            const dyn = song.dynamics.find((d) => Math.abs(d.beat - b) < 0.05);
+            const dyn = song.dynamics.find((d) => Math.abs(d.beat - barInfo.startBeat) < 0.05);
             if (dyn) {
               ctx.fillStyle = dyn.mark === "f" || dyn.mark === "mf" ? "#f3c969" : "#d99b4e";
               ctx.font = "italic 700 13px Georgia, serif";
               ctx.textAlign = "right";
-              ctx.fillText(dyn.mark, w - 12, y - 4);
+              ctx.fillText(dyn.mark, w - 12, yBar - 4);
               ctx.textAlign = "left";
             }
           }
         }
+        ctx.strokeStyle = "rgba(236,224,200,0.065)";
+        for (let k = 1; k < barInfo.timeSig.numBeats; k++) {
+          const subBeat = barInfo.startBeat + k * barInfo.beatStep;
+          if (subBeat < visStart || subBeat > visEnd) continue;
+          const ySub = rollH - (subBeat - beat) * pxPerBeat;
+          ctx.beginPath();
+          ctx.moveTo(pedW, ySub);
+          ctx.lineTo(w, ySub);
+          ctx.stroke();
+        }
+      }
+      if (layout.totalBeats >= visStart && layout.totalBeats <= visEnd) {
+        const yFinal = rollH - (layout.totalBeats - beat) * pxPerBeat;
+        ctx.strokeStyle = "rgba(236,224,200,0.22)";
+        ctx.beginPath();
+        ctx.moveTo(pedW, yFinal);
+        ctx.lineTo(w, yFinal);
+        ctx.stroke();
       }
     }
 
@@ -1085,8 +1127,7 @@
     frame = 0;
     if (!song) return;
     const oudMode = song.instrument === "oud";
-    const ts = parseTimeSig(song.timeSig);
-    const bpb = ts.beatsPerBar;
+    const layout = getLayout(song);
     const dt = Math.min((now - lastTs) / 1000, 0.05);
     lastTs = now;
 
@@ -1184,8 +1225,10 @@
       const liveBpm = getCurrentBpm(song, Math.max(0, beat));
       const bps = (liveBpm / 60) * (speedPct / 100);
       const nextBeat = beat + bps * dt;
-      const loopEnd = loopOn ? loopB * bpb : song.bars * bpb;
-      const loopStart = loopOn ? (loopA - 1) * bpb : 0;
+      const loopStartBar = layout.bars[Math.max(0, Math.min(layout.bars.length - 1, loopA - 1))];
+      const loopEndBar = layout.bars[Math.max(0, Math.min(layout.bars.length - 1, loopB - 1))];
+      const loopEnd = loopOn ? loopEndBar.endBeat : layout.totalBeats;
+      const loopStart = loopOn ? loopStartBar.startBeat : 0;
 
       const shouldPedal = isPedalExpectedAt(beat);
       if (!oudMode && mode === "listen" && showPedal) {
@@ -1240,7 +1283,8 @@
             if (beat - n.start <= 0.4) {
               if (oudMode) {
                 const noteDurSec = Math.max(0.24, n.dur / bps);
-                const isBarHead = Math.abs(n.start % bpb) < 0.05;
+                const noteBar = barAtBeat(layout, n.start);
+                const isBarHead = Math.abs(n.start - noteBar.startBeat) < 0.05;
                 const vel = isBarHead ? Math.max(n.vel || 94, 102) : n.dur >= 1.4 ? Math.max(n.vel || 92, 98) : n.vel || 90;
                 playNoteSound(instId, n.midi, noteDurSec, vel, false, 0, n.course);
               } else {
@@ -1261,10 +1305,12 @@
       }
 
       if (metronome && waiting.length === 0 && beat >= 0) {
-        const bIdx = Math.floor(beat / beatStepForTimeSig(ts));
-        if (bIdx !== lastMetroBeat) {
-          lastMetroBeat = bIdx;
-          playMetronomeClick(bIdx % ts.numBeats === 0);
+        const curBar = barAtBeat(layout, beat);
+        const subBeatIdx = Math.floor((beat - curBar.startBeat + 1e-6) / curBar.beatStep);
+        const metroKey = `${curBar.bar}:${subBeatIdx}`;
+        if (metroKey !== lastMetroKey) {
+          lastMetroKey = metroKey;
+          playMetronomeClick(subBeatIdx === 0);
         }
       }
 
@@ -1277,7 +1323,7 @@
             }
           }
           beat = loopStart - (oudMode ? 0.05 : 0.35);
-          lastMetroBeat = -99;
+          lastMetroKey = "";
         } else {
           const acc = totalActiveCount ? Math.min(100, Math.round((hitsCount / totalActiveCount) * 100)) : 100;
           const durSec = sessionStartTs ? Math.max(10, Math.round((Date.now() - sessionStartTs) / 1000)) : 60;
@@ -1315,12 +1361,12 @@
   function jumpToBar(bar: number) {
     if (!song) return;
     const oudMode = song.instrument === "oud";
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const layout = getLayout(song);
     const b = Math.max(1, Math.min(song.bars, bar));
-    const targetBeat = (b - 1) * bpb;
+    const targetBeat = layout.bars[b - 1].startBeat;
     stopAllAudio(instId);
     beat = targetBeat - (oudMode ? 0.01 : 0.08);
-    lastMetroBeat = -99;
+    lastMetroKey = "";
     for (const n of song.notes) {
       if (n.start < targetBeat - 0.02) {
         n.hit = true;
@@ -1340,19 +1386,20 @@
   function resetSong() {
     if (!song) return;
     const oudMode = song.instrument === "oud";
-    const bpb = parseTimeSig(song.timeSig).beatsPerBar;
+    const layout = getLayout(song);
     void setPlaying(false);
     for (const n of song.notes) {
       n.hit = false;
       n.played = false;
     }
-    beat = loopOn ? (loopA - 1) * bpb - (oudMode ? 0.01 : 0.5) : oudMode ? 0 : -1.2;
-    const curBarNum = Math.max(1, Math.floor(Math.max(0, beat) / bpb) + 1);
+    const loopStartBeat = layout.bars[Math.max(0, Math.min(layout.bars.length - 1, loopA - 1))].startBeat;
+    beat = loopOn ? loopStartBeat - (oudMode ? 0.01 : 0.5) : oudMode ? 0 : -1.2;
+    const curBarNum = barAtBeat(layout, Math.max(0, beat)).bar;
     sheetPage = Math.floor((curBarNum - 1) / 4);
     hitsCount = 0;
     waiting = [];
     sparks = [];
-    lastMetroBeat = -99;
+    lastMetroKey = "";
     totalActiveCount = song.notes.filter(isNoteActive).length;
     recomputeWaiting();
     syncHud();
@@ -1465,9 +1512,10 @@
     if (!scrubTrackEl || !song) return;
     const seek = (ev: PointerEvent) => {
       if (!scrubTrackEl || !song) return;
+      const layout = getLayout(song);
       const rect = scrubTrackEl.getBoundingClientRect();
       const frac = Math.max(0, Math.min(0.999, (ev.clientX - rect.left) / rect.width));
-      jumpToBar(Math.floor(frac * song.bars) + 1);
+      jumpToBar(barAtBeat(layout, frac * layout.totalBeats).bar);
     };
     seek(e);
     const up = () => {
@@ -1696,7 +1744,7 @@
           <span class="studio-course-chip">Course {courseMatch.course.num} · {courseMatch.lessonIndex + 1}/{courseMatch.course.lessons.length}</span>
         {/if}
         <b>{song.title}</b>
-        <small>{song.keySig}{song.timeSig ? ` · ${song.timeSig}` : ""} · {Math.round(song.bpm)} BPM</small>
+        <small>{song.keySig}{meterSummary ? ` · ${meterSummary}` : ""} · {Math.round(song.bpm)} BPM</small>
       </div>
       {#if isOud}
         <span class="oud-pill"><b>C-F-A-D-G-C</b> · Arabic 6-course</span>
@@ -1890,10 +1938,12 @@
       </select>
 
       {#if song.bars > 12}
+        {@const loopLeftPct = barLayout && barLayout.totalBeats > 0 ? (barLayout.bars[Math.max(0, Math.min(barLayout.bars.length - 1, loopA - 1))].startBeat / barLayout.totalBeats) * 100 : ((loopA - 1) / song.bars) * 100}
+        {@const loopRightPct = barLayout && barLayout.totalBeats > 0 ? (barLayout.bars[Math.max(0, Math.min(barLayout.bars.length - 1, loopB - 1))].endBeat / barLayout.totalBeats) * 100 : (loopB / song.bars) * 100}
         <div class="scrub-wrap">
           <div class="scrub-track" bind:this={scrubTrackEl} onpointerdown={onScrubDown} role="slider" tabindex="0" aria-label="Song position" aria-valuemin={1} aria-valuemax={song.bars} aria-valuenow={curBarDisplay}>
             {#if loopOn}
-              <div class="scrub-loop" style={`left:${((loopA - 1) / song.bars) * 100}%;width:${((loopB - loopA + 1) / song.bars) * 100}%`}></div>
+              <div class="scrub-loop" style={`left:${loopLeftPct}%;width:${Math.max(0, loopRightPct - loopLeftPct)}%`}></div>
             {/if}
             <div class="scrub-fill" style={`width:${scrubPct}%`}></div>
             <div class="scrub-head" style={`left:${scrubPct}%`}></div>
@@ -1903,7 +1953,8 @@
       {:else}
         <div class="bar-strip" style={`grid-template-columns:repeat(${song.bars}, minmax(0, 1fr))`}>
           {#each Array.from({ length: song.bars }, (_, i) => i + 1) as b (b)}
-            {@const ch = song.chords.find((c) => Math.abs(c.beat - (b - 1) * beatsPerBar) < 0.05)}
+            {@const barStart = barLayout ? barLayout.bars[b - 1]?.startBeat ?? 0 : 0}
+            {@const ch = song.chords.find((c) => Math.abs(c.beat - barStart) < 0.05)}
             <button
               type="button"
               class="bar-cell"

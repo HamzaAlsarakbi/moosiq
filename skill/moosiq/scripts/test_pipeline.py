@@ -530,6 +530,88 @@ class TestVerifier(unittest.TestCase):
             p_bad = subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "verify.py"), dirty_p], capture_output=True, text=True)
             self.assertNotEqual(p_bad.returncode, 0)
 
+    def test_11_multi_meter_and_multi_key_maps(self):
+        # 4 bars: bars 1..2 in 4/4 (beats 0, 4; total 8), bars 3..4 in 3/4 (beats 8, 11; total 14)
+        score = {
+            "slug": "test-multi-meter",
+            "title": "Test Multi Meter",
+            "artist": "Test Artist",
+            "folder": "Film & Anime",
+            "instrument": "piano",
+            "source": "Test",
+            "keySig": "C major -> F# minor",
+            "vfKey": "C",
+            "timeSig": "4/4",
+            "timeSigMap": [
+                {"bar": 1, "timeSig": "4/4"},
+                {"bar": 3, "timeSig": "3/4"},
+            ],
+            "keySigMap": [
+                {"bar": 1, "vfKey": "C", "keySig": "C major"},
+                {"bar": 3, "vfKey": "F#m", "keySig": "F# minor"},
+            ],
+            "bpm": 100.0,
+            "bars": 4,
+            "tempoMap": [[0.0, 100.0], [8.0, 92.0], [14.0, 88.0]],
+            "dynamics": [
+                {"beat": 0.0, "mark": "mf", "touch": "Crisp opening"},
+                {"beat": 8.0, "mark": "p", "touch": "Lyrical waltz"},
+            ],
+            "chords": [
+                {"beat": 0.0, "label": "C"},
+                {"beat": 4.0, "label": "G"},
+                {"beat": 8.0, "label": "F#m"},
+                {"beat": 11.0, "label": "C#7"},
+            ],
+            "pedals": [
+                {"start": 8.1, "end": 10.9},
+                {"start": 11.1, "end": 13.9},
+            ],
+            "notes": [
+                # Bar 1 (4/4, C): beat 0..4
+                [0.0, 1.5, 48, 0, 58, "C3"],
+                [0.0, 1.5, 64, 1, 90, "E4"],
+                [2.0, 1.5, 55, 0, 60, "G3"],
+                [2.0, 1.5, 67, 1, 94, "G4"],
+                # Bar 2 (4/4, G): beat 4..8
+                [4.0, 1.5, 43, 0, 56, "G2"],
+                [4.0, 1.5, 62, 1, 88, "D4"],
+                [6.0, 1.5, 50, 0, 58, "D3"],
+                [6.0, 1.5, 71, 1, 92, "B4"],
+                # Bar 3 (3/4, F#m): beat 8..11
+                [8.0, 1.0, 42, 0, 52, "F#2"],
+                [8.0, 1.0, 66, 1, 84, "F#4"],
+                [9.5, 1.0, 54, 0, 54, "F#3"],
+                [9.5, 1.0, 69, 1, 86, "A4"],
+                # Bar 4 (3/4, C#7 with E# leading tone): beat 11..14
+                [11.0, 1.0, 49, 0, 50, "C#3"],
+                [11.0, 1.0, 65, 1, 88, "E#4"],
+                [12.5, 1.0, 56, 0, 52, "G#3"],
+                [12.5, 1.0, 73, 1, 96, "C#5"],
+            ],
+        }
+        ok_res = verify.verify_score(score)
+        self.assertTrue(ok_res["ok"], f"valid multi-meter score failed: {ok_res['errors']}")
+        self.assertAlmostEqual(ok_res["metrics"]["max_beat"], 14.0, places=4)
+
+        # Misaligned chord across meter boundary (beat 12.0 is not bar 4 start 11.0)
+        bad_chord = copy.deepcopy(score)
+        bad_chord["chords"][3]["beat"] = 12.0
+        res_chord = verify.verify_score(bad_chord)
+        self.assertFalse(res_chord["ok"])
+
+        # Invalid timeSigMap entry (decreasing bar)
+        bad_ts = copy.deepcopy(score)
+        bad_ts["timeSigMap"] = [{"bar": 3, "timeSig": "3/4"}, {"bar": 2, "timeSig": "4/4"}]
+        res_ts = verify.verify_score(bad_ts)
+        self.assertFalse(res_ts["ok"])
+
+        # Invalid keySigMap entry (unsupported vfKey)
+        bad_ks = copy.deepcopy(score)
+        bad_ks["keySigMap"] = [{"bar": 1, "vfKey": "C"}, {"bar": 3, "vfKey": "F#"}]
+        res_ks = verify.verify_score(bad_ks)
+        self.assertFalse(res_ks["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

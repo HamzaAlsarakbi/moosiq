@@ -89,7 +89,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry, hasLoveMeAgain bool
+	var hasMerry, hasLoveMeAgain, hasMiaAndSeb bool
 	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
@@ -97,6 +97,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		}
 		if s.Slug == "love-me-again" {
 			hasLoveMeAgain = true
+		}
+		if s.Slug == "mia-and-sebs-theme" {
+			hasMiaAndSeb = true
 		}
 		if s.Slug == "rieding-violin-concerto-op35-1" ||
 			s.Slug == "rieding-violin-concerto-op35-2" ||
@@ -109,6 +112,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	}
 	if !hasLoveMeAgain {
 		t.Fatalf("expected love-me-again in /api/songs")
+	}
+	if !hasMiaAndSeb {
+		t.Fatalf("expected mia-and-sebs-theme in /api/songs")
 	}
 	for _, want := range []struct {
 		slug    string
@@ -216,6 +222,30 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	infNotes, _ := infPayload["notes"].([]any)
 	if len(infNotes) == 0 {
 		t.Fatalf("expected non-empty notes in infinity-masafet-aman-outro payload")
+	}
+
+	// Operator can fetch mia-and-sebs-theme with mid-song timeSigMap/keySigMap and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/mia-and-sebs-theme", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for mia-and-sebs-theme, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var miaPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &miaPayload); err != nil {
+		t.Fatal(err)
+	}
+	if miaPayload["title"] != "Mia & Sebastian's Theme / Deck the Halls (La La Land)" ||
+		miaPayload["timeSig"] != "4/4" ||
+		miaPayload["vfKey"] != "C" {
+		t.Fatalf("unexpected mia-and-sebs-theme metadata: title=%v timeSig=%v vfKey=%v", miaPayload["title"], miaPayload["timeSig"], miaPayload["vfKey"])
+	}
+	miaTSMap, _ := miaPayload["timeSigMap"].([]any)
+	miaKSMap, _ := miaPayload["keySigMap"].([]any)
+	miaNotes, _ := miaPayload["notes"].([]any)
+	if len(miaTSMap) != 2 || len(miaKSMap) != 2 || len(miaNotes) == 0 {
+		t.Fatalf("expected timeSigMap(2), keySigMap(2), and non-empty notes in mia-and-sebs-theme payload, got ts=%d ks=%d notes=%d", len(miaTSMap), len(miaKSMap), len(miaNotes))
 	}
 
 	// Member cannot access operator endpoint.

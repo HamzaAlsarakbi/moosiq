@@ -1,8 +1,28 @@
+import type { KeySigChange, TimeSigChange } from "./types";
+
 export interface ParsedTimeSig {
   numBeats: number;
   beatValue: number;
   beatsPerBar: number;
   label: string;
+}
+
+export interface BarInfo {
+  bar: number;
+  startBeat: number;
+  endBeat: number;
+  beatsPerBar: number;
+  beatStep: number;
+  timeSig: ParsedTimeSig;
+  vfKey: string;
+  prevVfKey: string;
+  timeSigChanged: boolean;
+  keySigChanged: boolean;
+}
+
+export interface BarLayout {
+  bars: BarInfo[];
+  totalBeats: number;
 }
 
 export function parseTimeSig(timeSig?: string): ParsedTimeSig {
@@ -24,6 +44,90 @@ export function parseTimeSig(timeSig?: string): ParsedTimeSig {
 
 export function beatStepForTimeSig(ts: ParsedTimeSig): number {
   return 4 / ts.beatValue;
+}
+
+export function buildBarLayout(
+  bars: number,
+  defaultTimeSig?: string,
+  timeSigMap?: TimeSigChange[],
+  defaultVfKey?: string,
+  keySigMap?: KeySigChange[]
+): BarLayout {
+  const count = Math.max(1, Math.floor(bars || 1));
+  const tsByBar = new Map<number, string>();
+  if (timeSigMap) {
+    for (const entry of timeSigMap) {
+      tsByBar.set(entry.bar, entry.timeSig);
+    }
+  }
+  const keyByBar = new Map<number, string>();
+  if (keySigMap) {
+    for (const entry of keySigMap) {
+      keyByBar.set(entry.bar, entry.vfKey);
+    }
+  }
+
+  let curTs = parseTimeSig(tsByBar.get(1) ?? defaultTimeSig);
+  let curKey = keyByBar.get(1) ?? (defaultVfKey || "");
+  let cursor = 0;
+  const out: BarInfo[] = [];
+
+  for (let b = 1; b <= count; b++) {
+    let timeSigChanged = false;
+    let keySigChanged = false;
+    const prevVfKey = b === 1 ? "" : curKey;
+    if (b > 1) {
+      const nextTsRaw = tsByBar.get(b);
+      if (nextTsRaw !== undefined) {
+        const nextTs = parseTimeSig(nextTsRaw);
+        if (nextTs.label !== curTs.label) {
+          timeSigChanged = true;
+          curTs = nextTs;
+        }
+      }
+      const nextKey = keyByBar.get(b);
+      if (nextKey !== undefined && nextKey !== curKey) {
+        keySigChanged = true;
+        curKey = nextKey;
+      }
+    }
+    const startBeat = cursor;
+    const endBeat = cursor + curTs.beatsPerBar;
+    out.push({
+      bar: b,
+      startBeat,
+      endBeat,
+      beatsPerBar: curTs.beatsPerBar,
+      beatStep: beatStepForTimeSig(curTs),
+      timeSig: curTs,
+      vfKey: curKey,
+      prevVfKey,
+      timeSigChanged,
+      keySigChanged
+    });
+    cursor = endBeat;
+  }
+  return { bars: out, totalBeats: cursor };
+}
+
+export function barAtBeat(layout: BarLayout, beat: number): BarInfo {
+  const bars = layout.bars;
+  if (beat <= 0 || bars.length === 1) return bars[0];
+  if (beat >= layout.totalBeats) return bars[bars.length - 1];
+  let lo = 0;
+  let hi = bars.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const bar = bars[mid];
+    if (beat < bar.startBeat - 1e-9) {
+      hi = mid - 1;
+    } else if (beat >= bar.endBeat - 1e-9) {
+      lo = mid + 1;
+    } else {
+      return bar;
+    }
+  }
+  return bars[Math.min(bars.length - 1, Math.max(0, lo))];
 }
 
 export const KEY_ACCIDENTALS: Record<string, Record<string, string>> = {

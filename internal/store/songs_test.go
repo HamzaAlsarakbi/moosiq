@@ -112,3 +112,86 @@ func TestSeedBuiltinsPromotesExistingUserSongAndPreservesPractice(t *testing.T) 
 		t.Fatalf("expected practice session preserved after promotion, got %+v", history.Sessions)
 	}
 }
+
+func TestValidateSongTimeSigMapAndKeySigMap(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{
+			"slug":       "multi-section-test",
+			"title":      "Multi Section Test",
+			"artist":     "Composer",
+			"folder":     "Film & Anime",
+			"instrument": "piano",
+			"source":     "Test",
+			"keySig":     "C major → F# minor",
+			"vfKey":      "C",
+			"timeSig":    "4/4",
+			"bpm":        100,
+			"bars":       20,
+			"notes":      [][]any{{0.0, 1.0, 60, 1, 80, "C4"}},
+		}
+	}
+	mustMarshal := func(m map[string]any) []byte {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Songs without timeSigMap/keySigMap remain valid.
+	if _, err := store.ValidateSong(mustMarshal(base())); err != nil {
+		t.Fatalf("base song without maps failed: %v", err)
+	}
+
+	// Valid timeSigMap and keySigMap pass.
+	valid := base()
+	valid["timeSigMap"] = []map[string]any{
+		{"bar": 1, "timeSig": "4/4"},
+		{"bar": 13, "timeSig": "3/4"},
+	}
+	valid["keySigMap"] = []map[string]any{
+		{"bar": 1, "vfKey": "C", "keySig": "C major"},
+		{"bar": 13, "vfKey": "F#m", "keySig": "F# minor"},
+	}
+	got, err := store.ValidateSong(mustMarshal(valid))
+	if err != nil {
+		t.Fatalf("valid timeSigMap/keySigMap failed: %v", err)
+	}
+	if len(got.TimeSigMap) != 2 || len(got.KeySigMap) != 2 {
+		t.Fatalf("expected 2 map entries each, got timeSigMap=%d keySigMap=%d", len(got.TimeSigMap), len(got.KeySigMap))
+	}
+
+	invalidCases := []struct {
+		name   string
+		mutate func(m map[string]any)
+	}{
+		{"timeSigMap bar 0", func(m map[string]any) { m["timeSigMap"] = []map[string]any{{"bar": 0, "timeSig": "4/4"}} }},
+		{"timeSigMap bar > bars", func(m map[string]any) { m["timeSigMap"] = []map[string]any{{"bar": 21, "timeSig": "3/4"}} }},
+		{"timeSigMap duplicate bar", func(m map[string]any) {
+			m["timeSigMap"] = []map[string]any{{"bar": 1, "timeSig": "4/4"}, {"bar": 1, "timeSig": "3/4"}}
+		}},
+		{"timeSigMap decreasing bar", func(m map[string]any) {
+			m["timeSigMap"] = []map[string]any{{"bar": 10, "timeSig": "3/4"}, {"bar": 5, "timeSig": "4/4"}}
+		}},
+		{"timeSigMap invalid meter", func(m map[string]any) { m["timeSigMap"] = []map[string]any{{"bar": 1, "timeSig": "5/16"}} }},
+		{"keySigMap bar 0", func(m map[string]any) { m["keySigMap"] = []map[string]any{{"bar": 0, "vfKey": "C"}} }},
+		{"keySigMap bar > bars", func(m map[string]any) { m["keySigMap"] = []map[string]any{{"bar": 21, "vfKey": "F#m"}} }},
+		{"keySigMap duplicate bar", func(m map[string]any) {
+			m["keySigMap"] = []map[string]any{{"bar": 5, "vfKey": "C"}, {"bar": 5, "vfKey": "F#m"}}
+		}},
+		{"keySigMap decreasing bar", func(m map[string]any) {
+			m["keySigMap"] = []map[string]any{{"bar": 12, "vfKey": "F#m"}, {"bar": 4, "vfKey": "C"}}
+		}},
+		{"keySigMap unsupported vfKey", func(m map[string]any) { m["keySigMap"] = []map[string]any{{"bar": 1, "vfKey": "F#"}} }},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := base()
+			tc.mutate(m)
+			_, err := store.ValidateSong(mustMarshal(m))
+			if !errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("ValidateSong(%s) err = %v, want ErrInvalid", tc.name, err)
+			}
+		})
+	}
+}

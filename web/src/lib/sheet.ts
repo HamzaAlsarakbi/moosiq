@@ -12,7 +12,7 @@ import {
   Tuplet,
   Voice
 } from "vexflow";
-import { KEY_ACCIDENTALS, parseSpellingToVex, parseTimeSig } from "./music.ts";
+import { buildBarLayout, KEY_ACCIDENTALS, parseSpellingToVex, parseTimeSig, type BarInfo } from "./music.ts";
 export { parseSpellingToVex };
 import type { NoteEvent, SongPayload } from "./types";
 
@@ -100,14 +100,13 @@ interface BuiltNote {
 
 function buildBarNotes(
   song: SongPayload,
-  barIdx: number,
+  barInfo: BarInfo,
   hand: "R" | "L",
   clef: "treble" | "bass",
-  handFilter: string,
-  beatsPerBar: number
+  handFilter: string
 ): BuiltNote[] {
-  const b0 = barIdx * beatsPerBar;
-  const b1 = b0 + beatsPerBar;
+  const b0 = barInfo.startBeat;
+  const b1 = barInfo.endBeat;
   const barNotes = song.notes.filter((n) => n.hand === hand && n.start >= b0 - 0.005 && n.start < b1 - 0.005);
   const groups = new Map<number, NoteEvent[]>();
   for (const n of barNotes) {
@@ -145,7 +144,7 @@ function buildBarNotes(
     const seen = new Set<string>();
     const uniqKeys: { key: string; drawAcc: string | null }[] = [];
     for (const x of list) {
-      const v = parseSpellingToVex(x.sp, x.midi, song.vfKey || "", barAcc, 0);
+      const v = parseSpellingToVex(x.sp, x.midi, barInfo.vfKey, barAcc, 0);
       if (!seen.has(v.key)) {
         seen.add(v.key);
         uniqKeys.push(v);
@@ -393,8 +392,7 @@ export function renderSheet(
   // Remove previous SVGs while preserving the cursor element if present
   host.querySelectorAll("svg").forEach((el) => el.remove());
 
-  const ts = parseTimeSig(song.timeSig);
-  const beatsPerBar = ts.beatsPerBar;
+  const layout = buildBarLayout(song.bars, song.timeSig, song.timeSigMap, song.vfKey, song.keySigMap);
   const paged = song.bars > 8;
   const barsPerPage = paged ? 4 : song.bars;
   const totalPages = Math.max(1, Math.ceil(song.bars / barsPerPage));
@@ -406,7 +404,19 @@ export function renderSheet(
   const firstW = paged ? 295 : 205;
   const barW = paged ? 248 : 148;
   const padX = 18;
-  const totalW = padX * 2 + firstW + Math.max(0, count - 1) * barW;
+  const barWidths: number[] = [];
+  for (let idx = 0; idx < count; idx++) {
+    const barInfo = layout.bars[startBar + idx];
+    let w = idx === 0 ? firstW : barW;
+    if (idx > 0) {
+      if (barInfo.keySigChanged) w += 36;
+      if (barInfo.timeSigChanged) w += 28;
+    } else if (startBar + idx > 0 && barInfo.timeSigChanged) {
+      w += 24;
+    }
+    barWidths.push(w);
+  }
+  const totalW = padX * 2 + barWidths.reduce((sum, w) => sum + w, 0);
   const totalH = opts.compact ? 236 : 262;
   const trebleY = 30;
   const bassY = opts.compact ? 120 : 132;
@@ -424,25 +434,47 @@ export function renderSheet(
   let x = padX;
   for (let idx = 0; idx < count; idx++) {
     const b = startBar + idx;
-    const w = idx === 0 ? firstW : barW;
+    const barInfo = layout.bars[b];
+    const nextBar = b + 1 < layout.bars.length ? layout.bars[b + 1] : null;
+    const w = barWidths[idx];
     const treble = new Stave(x, trebleY, w);
     const bass = new Stave(x, bassY, w);
     if (idx === 0) {
       treble.addClef("treble");
       bass.addClef("bass");
-      if (song.vfKey) {
-        treble.addKeySignature(song.vfKey);
-        bass.addKeySignature(song.vfKey);
+      if (barInfo.vfKey) {
+        const cancelKey = barInfo.keySigChanged && barInfo.prevVfKey ? barInfo.prevVfKey : undefined;
+        treble.addKeySignature(barInfo.vfKey, cancelKey);
+        bass.addKeySignature(barInfo.vfKey, cancelKey);
       }
-      if (b === 0) {
-        treble.addTimeSignature(ts.label);
-        bass.addTimeSignature(ts.label);
+      if (b === 0 || barInfo.timeSigChanged) {
+        treble.addTimeSignature(barInfo.timeSig.label);
+        bass.addTimeSignature(barInfo.timeSig.label);
+      }
+    } else {
+      if (barInfo.keySigChanged && barInfo.vfKey) {
+        treble.addKeySignature(barInfo.vfKey, barInfo.prevVfKey || undefined);
+        bass.addKeySignature(barInfo.vfKey, barInfo.prevVfKey || undefined);
+      }
+      if (barInfo.timeSigChanged) {
+        treble.addTimeSignature(barInfo.timeSig.label);
+        bass.addTimeSignature(barInfo.timeSig.label);
       }
     }
+
+    const hasNextChange = Boolean(nextBar && (nextBar.keySigChanged || nextBar.timeSigChanged));
     if (b === song.bars - 1) {
       treble.setEndBarType(BarlineType.END);
       bass.setEndBarType(BarlineType.END);
+    } else if (hasNextChange) {
+      treble.setEndBarType(BarlineType.DOUBLE);
+      bass.setEndBarType(BarlineType.DOUBLE);
     }
+
+    const noteStartX = Math.max(treble.getNoteStartX(), bass.getNoteStartX());
+    treble.setNoteStartX(noteStartX);
+    bass.setNoteStartX(noteStartX);
+
     treble.setContext(ctx).draw();
     bass.setContext(ctx).draw();
 
@@ -451,19 +483,24 @@ export function renderSheet(
       new StaveConnector(treble, bass).setType(StaveConnector.type.SINGLE_LEFT).setContext(ctx).draw();
     }
     new StaveConnector(treble, bass)
-      .setType(b === song.bars - 1 ? StaveConnector.type.BOLD_DOUBLE_RIGHT : StaveConnector.type.SINGLE_RIGHT)
+      .setType(
+        b === song.bars - 1
+          ? StaveConnector.type.BOLD_DOUBLE_RIGHT
+          : hasNextChange
+            ? StaveConnector.type.THIN_DOUBLE
+            : StaveConnector.type.SINGLE_RIGHT
+      )
       .setContext(ctx)
       .draw();
 
-    const noteStartX = treble.getNoteStartX();
     const barInnerW = Math.max(80, x + w - noteStartX - 12);
     measures.push({ bar: b + 1, x: noteStartX, w: barInnerW });
 
-    const rhPack = buildBarNotes(song, b, "R", "treble", opts.handFilter, beatsPerBar);
-    const lhPack = buildBarNotes(song, b, "L", "bass", opts.handFilter, beatsPerBar);
+    const rhPack = buildBarNotes(song, barInfo, "R", "treble", opts.handFilter);
+    const lhPack = buildBarNotes(song, barInfo, "L", "bass", opts.handFilter);
 
     if (opts.showChords) {
-      const ch = song.chords.find((c) => Math.abs(c.beat - b * beatsPerBar) < 0.05);
+      const ch = song.chords.find((c) => Math.abs(c.beat - barInfo.startBeat) < 0.05);
       if (ch && rhPack[0]) {
         const ann = new Annotation(ch.label)
           .setFont("Plus Jakarta Sans", 11.5, "600")
@@ -472,8 +509,8 @@ export function renderSheet(
       }
     }
 
-    const vR = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
-    const vL = new Voice({ numBeats: ts.numBeats, beatValue: ts.beatValue }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
+    const vR = new Voice({ numBeats: barInfo.timeSig.numBeats, beatValue: barInfo.timeSig.beatValue }).setStrict(false).addTickables(rhPack.map((p) => p.vfNote));
+    const vL = new Voice({ numBeats: barInfo.timeSig.numBeats, beatValue: barInfo.timeSig.beatValue }).setStrict(false).addTickables(lhPack.map((p) => p.vfNote));
     const btR = buildBeamsAndTuplets(rhPack, "#d6f2ea");
     const btL = buildBeamsAndTuplets(lhPack, "#f5d7c6");
 
@@ -487,11 +524,11 @@ export function renderSheet(
 
     // Engraved dynamic markings between staves
     if (song.dynamics?.length) {
-      const b0 = b * beatsPerBar;
-      const b1 = b0 + beatsPerBar;
+      const b0 = barInfo.startBeat;
+      const b1 = barInfo.endBeat;
       const midY = (trebleY + 86 + bassY) / 2;
       for (const d of song.dynamics.filter((d) => d.beat >= b0 - 0.05 && d.beat < b1 - 0.05)) {
-        const dx = noteStartX + ((d.beat - b0) / beatsPerBar) * barInnerW;
+        const dx = noteStartX + ((d.beat - b0) / barInfo.beatsPerBar) * barInnerW;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "text");
         el.setAttribute("x", String(dx));
         el.setAttribute("y", String(midY));
@@ -508,12 +545,12 @@ export function renderSheet(
 
     // Measure-accurate sustain pedal markings
     if (opts.showPedal && song.pedals?.length) {
-      const b0 = b * beatsPerBar;
-      const b1 = b0 + beatsPerBar;
+      const b0 = barInfo.startBeat;
+      const b1 = barInfo.endBeat;
       const py = bassY + (opts.compact ? 98 : 108);
       for (const p of song.pedals.filter((p) => p.end > b0 && p.start < b1)) {
-        const sFrac = Math.max(0, (p.start - b0) / beatsPerBar);
-        const eFrac = Math.min(1, (p.end - b0) / beatsPerBar);
+        const sFrac = Math.max(0, (p.start - b0) / barInfo.beatsPerBar);
+        const eFrac = Math.min(1, (p.end - b0) / barInfo.beatsPerBar);
         const px1 = noteStartX + sFrac * barInnerW;
         const px2 = noteStartX + eFrac * barInnerW;
         if (px2 - px1 < 18) continue;

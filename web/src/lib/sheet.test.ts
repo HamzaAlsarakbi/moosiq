@@ -79,3 +79,29 @@ test("durToVex maps 32nd notes, 16th notes, triplets, and standard durations", (
   assert.deepEqual(durToVex(1.0), { d: "q", dots: 0, triplet: false });
   assert.deepEqual(durToVex(1.5), { d: "qd", dots: 1, triplet: false });
 });
+
+test("parseSpellingToVex resolves C major and F# minor accidentals including E# leading tones", () => {
+  // Bar in C major (no key signature accidentals)
+  const cBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("F4", 65, "C", cBar), { key: "f/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("G#4", 68, "C", cBar), { key: "g#/4", drawAcc: "#" });
+  assert.deepEqual(parseSpellingToVex("G4", 67, "C", cBar), { key: "g/4", drawAcc: "n" });
+
+  // Bar in F# minor (F#, C#, G# in key signature)
+  const fsmBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("F#4", 66, "F#m", fsmBar), { key: "f#/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("C#5", 73, "F#m", fsmBar), { key: "c#/5", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("G#4", 68, "F#m", fsmBar), { key: "g#/4", drawAcc: null });
+  // E# leading tone on C#7 draws a sharp, then suppresses duplicate in same bar
+  assert.deepEqual(parseSpellingToVex("E#4", 65, "F#m", fsmBar), { key: "e#/4", drawAcc: "#" });
+  assert.deepEqual(parseSpellingToVex("E#4", 65, "F#m", fsmBar), { key: "e#/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("E#5", 77, "F#m", fsmBar), { key: "e#/5", drawAcc: "#" });
+  // E natural after E#4 cancels with natural
+  assert.deepEqual(parseSpellingToVex("E4", 64, "F#m", fsmBar), { key: "e/4", drawAcc: "n" });
+
+  // New bar resets accidental state back to F#m key signature
+  const fsmNextBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("E#4", 65, "F#m", fsmNextBar), { key: "e#/4", drawAcc: "#" });
+  assert.deepEqual(parseSpellingToVex("E4", 64, "F#m", fsmNextBar), { key: "e/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("F#4", 66, "F#m", fsmNextBar), { key: "f#/4", drawAcc: null });
+});

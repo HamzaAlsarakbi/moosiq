@@ -95,6 +95,13 @@ func (s *Store) readBlob(sha string) ([]byte, error) {
 
 var validTimeSigRe = regexp.MustCompile(`^([1-9]|1[0-2])/(2|4|8)$`)
 
+var validVFKeys = map[string]bool{
+	"C": true, "Am": true, "G": true, "Em": true, "D": true, "Bm": true,
+	"A": true, "F#m": true, "E": true, "C#m": true,
+	"F": true, "Dm": true, "Bb": true, "Gm": true, "Eb": true, "Cm": true,
+	"Ab": true, "Fm": true,
+}
+
 // ValidateSong checks song JSON structure and returns the normalized payload.
 func ValidateSong(raw []byte) (builtin.Song, error) {
 	if len(raw) == 0 || len(raw) > MaxSongBytes {
@@ -137,6 +144,36 @@ func ValidateSong(raw []byte) (builtin.Song, error) {
 	}
 	if len(song.Notes) == 0 || len(song.Notes) > 50000 {
 		return builtin.Song{}, fmt.Errorf("%w: notes must contain 1..50000 events", ErrInvalid)
+	}
+	prevTSBar := 0
+	for i, tc := range song.TimeSigMap {
+		if tc.Bar < 1 || tc.Bar > song.Bars {
+			return builtin.Song{}, fmt.Errorf("%w: timeSigMap[%d].bar %d outside 1..%d", ErrInvalid, i, tc.Bar, song.Bars)
+		}
+		if tc.Bar <= prevTSBar {
+			return builtin.Song{}, fmt.Errorf("%w: timeSigMap[%d].bar %d must be strictly increasing", ErrInvalid, i, tc.Bar)
+		}
+		ts := strings.TrimSpace(tc.TimeSig)
+		if !validTimeSigRe.MatchString(ts) {
+			return builtin.Song{}, fmt.Errorf("%w: timeSigMap[%d].timeSig %q must match N/D (N=1..12, D=2|4|8)", ErrInvalid, i, tc.TimeSig)
+		}
+		song.TimeSigMap[i].TimeSig = ts
+		prevTSBar = tc.Bar
+	}
+	prevKSBar := 0
+	for i, kc := range song.KeySigMap {
+		if kc.Bar < 1 || kc.Bar > song.Bars {
+			return builtin.Song{}, fmt.Errorf("%w: keySigMap[%d].bar %d outside 1..%d", ErrInvalid, i, kc.Bar, song.Bars)
+		}
+		if kc.Bar <= prevKSBar {
+			return builtin.Song{}, fmt.Errorf("%w: keySigMap[%d].bar %d must be strictly increasing", ErrInvalid, i, kc.Bar)
+		}
+		vf := strings.TrimSpace(kc.VFKey)
+		if !validVFKeys[vf] {
+			return builtin.Song{}, fmt.Errorf("%w: keySigMap[%d].vfKey %q is not a supported VexFlow key", ErrInvalid, i, kc.VFKey)
+		}
+		song.KeySigMap[i].VFKey = vf
+		prevKSBar = kc.Bar
 	}
 	return song, nil
 }

@@ -19,8 +19,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin.Load failed: %v", err)
 	}
-	if len(entries) != 33 {
-		t.Fatalf("expected 33 built-in songs (23 piano + 10 oud), got %d", len(entries))
+	if len(entries) != 34 {
+		t.Fatalf("expected 34 built-in songs (24 piano + 10 oud), got %d", len(entries))
 	}
 
 	pianoCount := 0
@@ -66,8 +66,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 		}
 	}
 
-	if pianoCount != 23 {
-		t.Fatalf("expected 23 piano built-ins, got %d", pianoCount)
+	if pianoCount != 24 {
+		t.Fatalf("expected 24 piano built-ins, got %d", pianoCount)
 	}
 	if oudCount != 10 {
 		t.Fatalf("expected 10 oud built-ins, got %d", oudCount)
@@ -1296,5 +1296,310 @@ func TestLoadIncludesRiedingViolinConcertoOp35(t *testing.T) {
 				t.Fatalf("ValidateSong(%s): %v", w.slug, err)
 			}
 		})
+	}
+}
+
+func TestLoadIncludesMiaAndSebsTheme(t *testing.T) {
+	entries, err := builtin.Load()
+	if err != nil {
+		t.Fatalf("builtin.Load: %v", err)
+	}
+
+	var found *builtin.Entry
+	foundIdx := -1
+	for i := range entries {
+		if entries[i].Song.Slug == "mia-and-sebs-theme" {
+			found = &entries[i]
+			foundIdx = i
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("expected mia-and-sebs-theme in builtin.Load()")
+	}
+	if foundIdx != 11 {
+		t.Errorf("mia-and-sebs-theme index = %d, want 11", foundIdx)
+	}
+
+	s := found.Song
+	if s.Title != "Mia & Sebastian's Theme / Deck the Halls (La La Land)" {
+		t.Errorf("title = %q", s.Title)
+	}
+	if s.Artist != "Justin Hurwitz · Piano Daniels" {
+		t.Errorf("artist = %q", s.Artist)
+	}
+	if s.Folder != "Film & Anime" {
+		t.Errorf("folder = %q, want Film & Anime", s.Folder)
+	}
+	if s.Instrument != "piano" {
+		t.Errorf("instrument = %q, want piano", s.Instrument)
+	}
+	if s.TimeSig != "4/4" {
+		t.Errorf("timeSig = %q, want 4/4", s.TimeSig)
+	}
+	if s.VFKey != "C" {
+		t.Errorf("vfKey = %q, want C", s.VFKey)
+	}
+	if s.KeySig != "C major → F# minor" {
+		t.Errorf("keySig = %q, want C major → F# minor", s.KeySig)
+	}
+	if len(s.TimeSigMap) != 2 || s.TimeSigMap[0].Bar != 1 || s.TimeSigMap[0].TimeSig != "4/4" || s.TimeSigMap[1].TimeSig != "3/4" {
+		t.Fatalf("unexpected timeSigMap: %+v", s.TimeSigMap)
+	}
+	if len(s.KeySigMap) != 2 || s.KeySigMap[0].Bar != 1 || s.KeySigMap[0].VFKey != "C" || s.KeySigMap[1].VFKey != "F#m" {
+		t.Fatalf("unexpected keySigMap: %+v", s.KeySigMap)
+	}
+	if s.TimeSigMap[1].Bar != s.KeySigMap[1].Bar {
+		t.Fatalf("timeSigMap transition bar %d != keySigMap transition bar %d", s.TimeSigMap[1].Bar, s.KeySigMap[1].Bar)
+	}
+
+	// Build variable-meter bar start beats from timeSigMap.
+	tsByBar := map[int]float64{}
+	for _, tc := range s.TimeSigMap {
+		if tc.TimeSig == "4/4" {
+			tsByBar[tc.Bar] = 4.0
+		} else if tc.TimeSig == "3/4" {
+			tsByBar[tc.Bar] = 3.0
+		} else {
+			t.Fatalf("unexpected meter %q in timeSigMap", tc.TimeSig)
+		}
+	}
+	barStarts := make([]float64, s.Bars)
+	curBPB := 4.0
+	cursor := 0.0
+	for b := 1; b <= s.Bars; b++ {
+		if bpb, ok := tsByBar[b]; ok {
+			curBPB = bpb
+		}
+		barStarts[b-1] = cursor
+		cursor += curBPB
+	}
+	maxBeat := cursor
+
+	if len(s.TempoMap) == 0 || len(s.Dynamics) == 0 || len(s.Chords) == 0 || len(s.Pedals) == 0 || len(s.Notes) == 0 {
+		t.Fatalf("expected non-empty tempoMap, dynamics, chords, pedals, and notes")
+	}
+
+	// TempoMap: strictly increasing beats in [0, maxBeat], BPM in [24, 300].
+	for i, pt := range s.TempoMap {
+		if len(pt) != 2 || pt[0] < 0 || pt[0] > maxBeat || pt[1] < 24 || pt[1] > 300 {
+			t.Fatalf("tempoMap[%d] invalid: %v (maxBeat=%.1f)", i, pt, maxBeat)
+		}
+		if i > 0 && pt[0] <= s.TempoMap[i-1][0] {
+			t.Fatalf("tempoMap[%d] beat %v <= prev %v", i, pt[0], s.TempoMap[i-1][0])
+		}
+	}
+
+	// Chords: sorted, aligned to variable-meter bar starts.
+	isBarStart := func(beat float64) bool {
+		for _, bs := range barStarts {
+			if math.Abs(beat-bs) < 1e-4 {
+				return true
+			}
+		}
+		return false
+	}
+	var chordChangeBeats []float64
+	for i, ch := range s.Chords {
+		if ch.Beat < 0 || ch.Beat >= maxBeat || strings.TrimSpace(ch.Label) == "" {
+			t.Fatalf("chords[%d] invalid: %+v", i, ch)
+		}
+		if !isBarStart(ch.Beat) {
+			t.Fatalf("chords[%d] beat %.4f not aligned to any variable-meter bar start", i, ch.Beat)
+		}
+		if i > 0 {
+			if ch.Beat <= s.Chords[i-1].Beat {
+				t.Fatalf("chords[%d] beat %.4f not > prev %.4f", i, ch.Beat, s.Chords[i-1].Beat)
+			}
+			if ch.Label != s.Chords[i-1].Label {
+				chordChangeBeats = append(chordChangeBeats, ch.Beat)
+			}
+		}
+	}
+
+	// Pedals: sorted, non-overlapping, >= 0.08b clearance around chord changes.
+	for i, p := range s.Pedals {
+		if p.Start < 0 || p.Start >= p.End || p.End > maxBeat {
+			t.Fatalf("pedals[%d] invalid: %+v", i, p)
+		}
+		if i > 0 && p.Start < s.Pedals[i-1].End {
+			t.Fatalf("pedals[%d] overlaps prev", i)
+		}
+		for _, cb := range chordChangeBeats {
+			if p.Start < cb+0.08-1e-6 && p.End > cb-0.08+1e-6 {
+				t.Fatalf("pedals[%d] [%.3f..%.3f] clashes with chord change at beat %.3f", i, p.Start, p.End, cb)
+			}
+		}
+	}
+
+	// Dynamics: sorted, non-empty mark and touch.
+	for i, d := range s.Dynamics {
+		if d.Beat < 0 || d.Beat >= maxBeat || strings.TrimSpace(d.Mark) == "" || strings.TrimSpace(d.Touch) == "" {
+			t.Fatalf("dynamics[%d] invalid: %+v", i, d)
+		}
+		if i > 0 && d.Beat <= s.Dynamics[i-1].Beat {
+			t.Fatalf("dynamics[%d] beat %.4f not > prev %.4f", i, d.Beat, s.Dynamics[i-1].Beat)
+		}
+	}
+
+	type parsedNote struct {
+		start float64
+		end   float64
+		midi  int
+		hand  int
+	}
+	parsed := make([]parsedNote, 0, len(s.Notes))
+	minVel, maxVel := 127.0, 0.0
+	var lhVelSum, rhVelSum float64
+	var lhCount, rhCount int
+	for i, n := range s.Notes {
+		if len(n) != 6 {
+			t.Fatalf("note %d has %d fields, want 6", i, len(n))
+		}
+		start, okS := n[0].(float64)
+		dur, okD := n[1].(float64)
+		midi, okM := n[2].(float64)
+		hand, okH := n[3].(float64)
+		vel, okV := n[4].(float64)
+		sp, okSp := n[5].(string)
+		if !okS || !okD || !okM || !okH || !okV || !okSp {
+			t.Fatalf("note %d invalid types: %#v", i, n)
+		}
+		if start < 0 || start >= maxBeat || dur <= 0 || start+dur > maxBeat+1e-6 {
+			t.Fatalf("note %d [%.4f..%.4f] outside [0, %.1f]", i, start, start+dur, maxBeat)
+		}
+		if midi < 21 || midi > 108 || math.Abs(midi-math.Round(midi)) > 1e-6 {
+			t.Fatalf("note %d midi %v outside integer 21..108", i, midi)
+		}
+		if hand != 0 && hand != 1 {
+			t.Fatalf("note %d hand %v not 0 or 1", i, hand)
+		}
+		if vel < 1 || vel > 127 {
+			t.Fatalf("note %d vel %v outside 1..127", i, vel)
+		}
+		if spMIDI, ok := spellingToMIDI(sp); !ok || spMIDI != int(math.Round(midi)) {
+			t.Fatalf("note %d spelling %q -> MIDI %d, want %d", i, sp, spMIDI, int(math.Round(midi)))
+		}
+		if vel < minVel {
+			minVel = vel
+		}
+		if vel > maxVel {
+			maxVel = vel
+		}
+		if hand == 0 {
+			lhVelSum += vel
+			lhCount++
+		} else {
+			rhVelSum += vel
+			rhCount++
+		}
+		parsed = append(parsed, parsedNote{start: start, end: start + dur, midi: int(math.Round(midi)), hand: int(hand)})
+	}
+
+	if lhCount == 0 || rhCount == 0 {
+		t.Fatalf("expected both hands present (lh=%d, rh=%d)", lhCount, rhCount)
+	}
+	if maxVel-minVel < 30 {
+		t.Errorf("velocity span %.0f < 30 (min=%.0f max=%.0f)", maxVel-minVel, minVel, maxVel)
+	}
+	if rhVelSum/float64(rhCount) <= lhVelSum/float64(lhCount) {
+		t.Errorf("RH avg vel %.1f <= LH avg vel %.1f", rhVelSum/float64(rhCount), lhVelSum/float64(lhCount))
+	}
+
+	// Playability invariants: 0 same-pitch overlaps, 0 same-hand overlaps, 0 spans > 12st, 0 crossings, 0 micro-staggers < 0.08b.
+	byOnset := map[int][]parsedNote{}
+	var onsetBeats []float64
+	for _, pn := range parsed {
+		k := int(math.Round(pn.start * 10000))
+		if _, ok := byOnset[k]; !ok {
+			onsetBeats = append(onsetBeats, pn.start)
+		}
+		byOnset[k] = append(byOnset[k], pn)
+	}
+	for i := 0; i < len(parsed); i++ {
+		for j := i + 1; j < len(parsed); j++ {
+			a, b := parsed[i], parsed[j]
+			if b.start < a.start {
+				a, b = b, a
+			}
+			if a.midi == b.midi && a.end > b.start+1e-4 {
+				t.Fatalf("same-pitch overlap on MIDI %d: [%.4f..%.4f] vs [%.4f..%.4f]", a.midi, a.start, a.end, b.start, b.end)
+			}
+			if a.hand == b.hand && math.Abs(b.start-a.start) > 1e-4 && a.end > b.start+1e-4 {
+				t.Fatalf("same-hand overlap (hand %d): [%.4f..%.4f] vs [%.4f..%.4f]", a.hand, a.start, a.end, b.start, b.end)
+			}
+		}
+	}
+	for i := 0; i < len(onsetBeats); i++ {
+		for j := i + 1; j < len(onsetBeats); j++ {
+			dt := math.Abs(onsetBeats[i] - onsetBeats[j])
+			if dt > 1e-6 && dt < 0.08-1e-6 {
+				t.Fatalf("micro-staggered onset %.4f vs %.4f (dt=%.4f < 0.08)", onsetBeats[i], onsetBeats[j], dt)
+			}
+		}
+	}
+	for k, grp := range byOnset {
+		lhMin, lhMax := 999, -1
+		rhMin, rhMax := 999, -1
+		for _, pn := range grp {
+			if pn.hand == 0 {
+				if pn.midi < lhMin {
+					lhMin = pn.midi
+				}
+				if pn.midi > lhMax {
+					lhMax = pn.midi
+				}
+			} else {
+				if pn.midi < rhMin {
+					rhMin = pn.midi
+				}
+				if pn.midi > rhMax {
+					rhMax = pn.midi
+				}
+			}
+		}
+		if lhMax >= 0 && lhMax-lhMin > 12 {
+			t.Fatalf("LH span %d > 12st at beat %.4f", lhMax-lhMin, float64(k)/10000.0)
+		}
+		if rhMax >= 0 && rhMax-rhMin > 12 {
+			t.Fatalf("RH span %d > 12st at beat %.4f", rhMax-rhMin, float64(k)/10000.0)
+		}
+		if lhMax >= 0 && rhMax >= 0 && lhMax >= rhMin {
+			t.Fatalf("hand crossing at beat %.4f: LH max %d >= RH min %d", float64(k)/10000.0, lhMax, rhMin)
+		}
+	}
+
+	// Cosine-eased integrated playback duration matches 131.5s +/- 10s.
+	bpmAt := func(b float64) float64 {
+		m := s.TempoMap
+		if b <= m[0][0] {
+			return m[0][1]
+		}
+		if b >= m[len(m)-1][0] {
+			return m[len(m)-1][1]
+		}
+		for i := 0; i < len(m)-1; i++ {
+			b0, t0 := m[i][0], m[i][1]
+			b1, t1 := m[i+1][0], m[i+1][1]
+			if b >= b0 && b <= b1 {
+				u := (b - b0) / (b1 - b0)
+				ease := (1 - math.Cos(u*math.Pi)) / 2
+				return t0 + (t1-t0)*ease
+			}
+		}
+		return s.BPM
+	}
+	const step = 0.05
+	var totalSec float64
+	for b := 0.0; b < maxBeat; b += step {
+		db := math.Min(step, maxBeat-b)
+		totalSec += db * 60.0 / bpmAt(b+db*0.5)
+	}
+	if math.Abs(totalSec-131.5) > 10.0 {
+		t.Errorf("integrated playback duration = %.1fs, want 131.5s +/- 10s", totalSec)
+	}
+
+	if _, err := store.ValidateSong(found.Raw); err != nil {
+		t.Fatalf("ValidateSong(mia-and-sebs-theme): %v", err)
 	}
 }

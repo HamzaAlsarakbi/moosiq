@@ -18,10 +18,12 @@ type Song struct {
 	Folder     string      `json:"folder"`
 	Instrument string      `json:"instrument"`
 	Source     string      `json:"source"`
-	KeySig     string      `json:"keySig"`
-	VFKey      string      `json:"vfKey,omitempty"`
-	TimeSig    string      `json:"timeSig,omitempty"`
-	Maqam      string      `json:"maqam,omitempty"`
+	KeySig     string          `json:"keySig"`
+	VFKey      string          `json:"vfKey,omitempty"`
+	TimeSig    string          `json:"timeSig,omitempty"`
+	TimeSigMap []TimeSigChange `json:"timeSigMap,omitempty"`
+	KeySigMap  []KeySigChange  `json:"keySigMap,omitempty"`
+	Maqam      string          `json:"maqam,omitempty"`
 	BPM        float64     `json:"bpm"`
 	TempoMap   [][]float64 `json:"tempoMap,omitempty"`
 	Dynamics   []Dynamic   `json:"dynamics,omitempty"`
@@ -45,6 +47,17 @@ type Chord struct {
 type Pedal struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
+}
+
+type TimeSigChange struct {
+	Bar     int    `json:"bar"`
+	TimeSig string `json:"timeSig"`
+}
+
+type KeySigChange struct {
+	Bar    int    `json:"bar"`
+	VFKey  string `json:"vfKey"`
+	KeySig string `json:"keySig,omitempty"`
 }
 
 // Entry pairs a parsed starter song with its raw JSON bytes.
@@ -86,6 +99,7 @@ func Load() ([]Entry, error) {
 		"rieding-violin-concerto-op35-1":    8,
 		"rieding-violin-concerto-op35-2":    9,
 		"rieding-violin-concerto-op35-3":    10,
+		"mia-and-sebs-theme":                11,
 		"al-rozana":                         15,
 		"bint-el-shalabiya":                 16,
 		"fog-el-nakhel":                     17,

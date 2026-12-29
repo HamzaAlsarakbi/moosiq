@@ -41,6 +41,17 @@ export interface PedalSpan {
   end: number;
 }
 
+export interface TimeSigChange {
+  bar: number;
+  timeSig: string;
+}
+
+export interface KeySigChange {
+  bar: number;
+  vfKey: string;
+  keySig?: string;
+}
+
 export interface NoteEvent {
   id: number;
   start: number;
@@ -64,6 +75,8 @@ export interface SongPayload {
   keySig: string;
   vfKey?: string;
   timeSig?: string;
+  timeSigMap?: TimeSigChange[];
+  keySigMap?: KeySigChange[];
   maqam?: string;
   bpm: number;
   tempoMap?: [number, number][];

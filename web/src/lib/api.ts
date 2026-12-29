@@ -185,6 +185,8 @@ export async function fetchSong(slug: string): Promise<SongPayload> {
     keySig: raw.keySig || "",
     vfKey: raw.vfKey || "",
     timeSig: raw.timeSig || "4/4",
+    timeSigMap: raw.timeSigMap,
+    keySigMap: raw.keySigMap,
     maqam: raw.maqam || undefined,
     bpm: Number(raw.bpm || 90),
     tempoMap: raw.tempoMap,

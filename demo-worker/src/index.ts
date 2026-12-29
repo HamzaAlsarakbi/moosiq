@@ -9,6 +9,7 @@ import loveMeAgain from "../../internal/builtin/songs/love-me-again.json";
 import riedingOp35Mvt1 from "../../internal/builtin/songs/rieding-violin-concerto-op35-1.json";
 import riedingOp35Mvt2 from "../../internal/builtin/songs/rieding-violin-concerto-op35-2.json";
 import riedingOp35Mvt3 from "../../internal/builtin/songs/rieding-violin-concerto-op35-3.json";
+import miaAndSebsTheme from "../../internal/builtin/songs/mia-and-sebs-theme.json";
 import alRozana from "../../internal/builtin/songs/al-rozana.json";
 import bintElShalabiya from "../../internal/builtin/songs/bint-el-shalabiya.json";
 import fogElNakhel from "../../internal/builtin/songs/fog-el-nakhel.json";
@@ -63,6 +64,7 @@ const RAW_SONGS: RawSong[] = [
   riedingOp35Mvt1 as RawSong,
   riedingOp35Mvt2 as RawSong,
   riedingOp35Mvt3 as RawSong,
+  miaAndSebsTheme as RawSong,
   alRozana as RawSong,
   bintElShalabiya as RawSong,
   fogElNakhel as RawSong,
@@ -99,6 +101,7 @@ const BEST_ACC: Record<string, number> = {
   "rieding-violin-concerto-op35-1": 90,
   "rieding-violin-concerto-op35-2": 93,
   "rieding-violin-concerto-op35-3": 88,
+  "mia-and-sebs-theme": 91,
   "al-rozana": 94,
   "bint-el-shalabiya": 92,
   "fog-el-nakhel": 88,
@@ -187,6 +190,7 @@ function demoHistory() {
       { slug: "rieding-violin-concerto-op35-1", title: "Violin Concerto in B minor, Op. 35 (1st Movement)", rh: 92, lh: 88, both: 90, pedal: 87, topSpeed: 100 },
       { slug: "rieding-violin-concerto-op35-2", title: "Violin Concerto in B minor, Op. 35 (2nd Movement)", rh: 95, lh: 91, both: 93, pedal: 92, topSpeed: 100 },
       { slug: "rieding-violin-concerto-op35-3", title: "Violin Concerto in B minor, Op. 35 (3rd Movement)", rh: 90, lh: 85, both: 88, pedal: 86, topSpeed: 100 },
+      { slug: "mia-and-sebs-theme", title: "Mia & Sebastian's Theme / Deck the Halls (La La Land)", rh: 93, lh: 89, both: 91, pedal: 88, topSpeed: 100 },
       { slug: "piano-five-finger-c", title: "C Position Five-Finger Patterns", rh: 96, lh: 92, both: 94, pedal: 0, topSpeed: 100 },
       { slug: "piano-finger-independence", title: "Finger Independence & Control Drills", rh: 88, lh: 84, both: 86, pedal: 0, topSpeed: 100 },
     ],
