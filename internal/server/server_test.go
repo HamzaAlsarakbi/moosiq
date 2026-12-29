@@ -89,7 +89,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou, hasWeMalo bool
+	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou, hasWeMalo, hasRegret bool
 	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
@@ -106,6 +106,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		}
 		if s.Slug == "we-malo" {
 			hasWeMalo = true
+		}
+		if s.Slug == "regret" {
+			hasRegret = true
 		}
 		if s.Slug == "rieding-violin-concerto-op35-1" ||
 			s.Slug == "rieding-violin-concerto-op35-2" ||
@@ -127,6 +130,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	}
 	if !hasWeMalo {
 		t.Fatalf("expected we-malo in /api/songs")
+	}
+	if !hasRegret {
+		t.Fatalf("expected regret in /api/songs")
 	}
 	for _, want := range []struct {
 		slug    string
@@ -298,6 +304,26 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	wmNotes, _ := wmPayload["notes"].([]any)
 	if len(wmNotes) == 0 {
 		t.Fatalf("expected non-empty notes in we-malo payload")
+	}
+
+	// Operator can fetch regret with 6/8 time signature, Cm key signature, and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/regret", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for regret, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var regretPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &regretPayload); err != nil {
+		t.Fatal(err)
+	}
+	if regretPayload["title"] != "Regret" || regretPayload["timeSig"] != "6/8" || regretPayload["vfKey"] != "Cm" {
+		t.Fatalf("unexpected regret metadata: title=%v timeSig=%v vfKey=%v", regretPayload["title"], regretPayload["timeSig"], regretPayload["vfKey"])
+	}
+	regretNotes, _ := regretPayload["notes"].([]any)
+	if len(regretNotes) == 0 {
+		t.Fatalf("expected non-empty notes in regret payload")
 	}
 
 	// Member cannot access operator endpoint.
