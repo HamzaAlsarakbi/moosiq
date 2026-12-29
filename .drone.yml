@@ -66,7 +66,7 @@ depends_on:
 
 steps:
   - name: publish-image
-    image: plugins/docker:21.3.11@sha256:b6c8d379cc3ec59eaa7264e2d23d1e96a8c539e1b0bc8846213101ba5fe56b44
+    image: plugins/docker:21.3.12@sha256:6bfd2aed716a3e87b8b27ac9bbb37bd1f3fda5e5abbdf1a5a00a0a6f9d065e09
     settings:
       registry: git.sarakbi-group.com
       repo: git.sarakbi-group.com/hamza/moosiq
