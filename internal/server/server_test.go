@@ -89,7 +89,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou bool
+	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou, hasWeMalo bool
 	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
@@ -103,6 +103,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		}
 		if s.Slug == "someone-like-you" {
 			hasSomeoneLikeYou = true
+		}
+		if s.Slug == "we-malo" {
+			hasWeMalo = true
 		}
 		if s.Slug == "rieding-violin-concerto-op35-1" ||
 			s.Slug == "rieding-violin-concerto-op35-2" ||
@@ -121,6 +124,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	}
 	if !hasSomeoneLikeYou {
 		t.Fatalf("expected someone-like-you in /api/songs")
+	}
+	if !hasWeMalo {
+		t.Fatalf("expected we-malo in /api/songs")
 	}
 	for _, want := range []struct {
 		slug    string
@@ -272,6 +278,26 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	miaNotes, _ := miaPayload["notes"].([]any)
 	if len(miaTSMap) != 2 || len(miaKSMap) != 2 || len(miaNotes) == 0 {
 		t.Fatalf("expected timeSigMap(2), keySigMap(2), and non-empty notes in mia-and-sebs-theme payload, got ts=%d ks=%d notes=%d", len(miaTSMap), len(miaKSMap), len(miaNotes))
+	}
+
+	// Operator can fetch we-malo with 4/4 time signature, Em key signature, and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/we-malo", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for we-malo, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var wmPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &wmPayload); err != nil {
+		t.Fatal(err)
+	}
+	if wmPayload["title"] != "We Malo" || wmPayload["timeSig"] != "4/4" || wmPayload["vfKey"] != "Em" {
+		t.Fatalf("unexpected we-malo metadata: title=%v timeSig=%v vfKey=%v", wmPayload["title"], wmPayload["timeSig"], wmPayload["vfKey"])
+	}
+	wmNotes, _ := wmPayload["notes"].([]any)
+	if len(wmNotes) == 0 {
+		t.Fatalf("expected non-empty notes in we-malo payload")
 	}
 
 	// Member cannot access operator endpoint.
