@@ -63,6 +63,17 @@ test("parseSpellingToVex tracks sharp keys, flat keys, naturals, and per-bar acc
   assert.deepEqual(parseSpellingToVex("Bb3", 58, "Dm", dmBar), { key: "bb/3", drawAcc: null });
   assert.deepEqual(parseSpellingToVex("C#4", 61, "Dm", dmBar), { key: "c#/4", drawAcc: "#" });
 
+  // C minor (Bb, Eb, Ab in key sig; B natural harmonic-minor leading tone and same-bar Bb restoration)
+  const cmBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Bb3", 58, "Cm", cmBar), { key: "bb/3", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Eb4", 63, "Cm", cmBar), { key: "eb/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Ab4", 68, "Cm", cmBar), { key: "ab/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("B3", 59, "Cm", cmBar), { key: "b/3", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("B3", 59, "Cm", cmBar), { key: "b/3", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("B4", 71, "Cm", cmBar), { key: "b/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("Bb3", 58, "Cm", cmBar), { key: "bb/3", drawAcc: "b" });
+  assert.deepEqual(parseSpellingToVex("Bb4", 70, "Cm", cmBar), { key: "bb/4", drawAcc: "b" });
+
   // Microtonal oud spelling remains compatible
   const oudBar = new Map<string, string>();
   assert.deepEqual(parseSpellingToVex("Ed3", 51.5, "", oudBar, 1), { key: "e/4", drawAcc: "d" });
