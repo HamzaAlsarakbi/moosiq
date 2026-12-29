@@ -89,7 +89,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou, hasWeMalo, hasRegret, hasTheAbyssPianella bool
+	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou, hasWeMalo, hasRegret, hasTheAbyssPianella, hasTheAbyssTheorist bool
 	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
@@ -112,6 +112,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		}
 		if s.Slug == "the-abyss-pianella-piano" {
 			hasTheAbyssPianella = true
+		}
+		if s.Slug == "the-abyss-the-theorist" {
+			hasTheAbyssTheorist = true
 		}
 		if s.Slug == "rieding-violin-concerto-op35-1" ||
 			s.Slug == "rieding-violin-concerto-op35-2" ||
@@ -139,6 +142,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	}
 	if !hasTheAbyssPianella {
 		t.Fatalf("expected the-abyss-pianella-piano in /api/songs")
+	}
+	if !hasTheAbyssTheorist {
+		t.Fatalf("expected the-abyss-the-theorist in /api/songs")
 	}
 	for _, want := range []struct {
 		slug    string
@@ -340,16 +346,41 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for the-abyss-pianella-piano, got %d: %s", rec.Code, rec.Body.String())
 	}
-	var abyssPayload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &abyssPayload); err != nil {
+	var abyssPianellaPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &abyssPianellaPayload); err != nil {
 		t.Fatal(err)
 	}
-	if abyssPayload["title"] != "The Abyss (Pianella Piano)" || abyssPayload["timeSig"] != "4/4" || abyssPayload["vfKey"] != "Cm" {
-		t.Fatalf("unexpected the-abyss-pianella-piano metadata: title=%v timeSig=%v vfKey=%v", abyssPayload["title"], abyssPayload["timeSig"], abyssPayload["vfKey"])
+	if abyssPianellaPayload["title"] != "The Abyss (Pianella Piano)" || abyssPianellaPayload["timeSig"] != "4/4" || abyssPianellaPayload["vfKey"] != "Cm" {
+		t.Fatalf("unexpected the-abyss-pianella-piano metadata: title=%v timeSig=%v vfKey=%v", abyssPianellaPayload["title"], abyssPianellaPayload["timeSig"], abyssPianellaPayload["vfKey"])
 	}
-	abyssNotes, _ := abyssPayload["notes"].([]any)
-	if len(abyssNotes) == 0 {
+	abyssPianellaNotes, _ := abyssPianellaPayload["notes"].([]any)
+	if len(abyssPianellaNotes) == 0 {
 		t.Fatalf("expected non-empty notes in the-abyss-pianella-piano payload")
+	}
+
+	// Operator can fetch the-abyss-the-theorist with 4/4 time signature, Cm key signature, and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/the-abyss-the-theorist", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for the-abyss-the-theorist, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var abyssTheoristPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &abyssTheoristPayload); err != nil {
+		t.Fatal(err)
+	}
+	if abyssTheoristPayload["title"] != "The Abyss (The Theorist)" ||
+		abyssTheoristPayload["artist"] != "The Weeknd feat. Lana Del Rey · The Theorist" ||
+		abyssTheoristPayload["folder"] != "Pop Covers" ||
+		abyssTheoristPayload["timeSig"] != "4/4" ||
+		abyssTheoristPayload["vfKey"] != "Cm" {
+		t.Fatalf("unexpected the-abyss-the-theorist metadata: title=%v artist=%v folder=%v timeSig=%v vfKey=%v",
+			abyssTheoristPayload["title"], abyssTheoristPayload["artist"], abyssTheoristPayload["folder"], abyssTheoristPayload["timeSig"], abyssTheoristPayload["vfKey"])
+	}
+	abyssTheoristNotes, _ := abyssTheoristPayload["notes"].([]any)
+	if len(abyssTheoristNotes) == 0 {
+		t.Fatalf("expected non-empty notes in the-abyss-the-theorist payload")
 	}
 
 	// Member cannot access operator endpoint.

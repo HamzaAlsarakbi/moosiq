@@ -129,3 +129,27 @@ test("parseSpellingToVex resolves C major and F# minor accidentals including E# 
   assert.deepEqual(parseSpellingToVex("E4", 64, "F#m", fsmNextBar), { key: "e/4", drawAcc: "n" });
   assert.deepEqual(parseSpellingToVex("F#4", 66, "F#m", fsmNextBar), { key: "f#/4", drawAcc: null });
 });
+
+test("parseSpellingToVex resolves C minor key signature, leading tone B natural, melodic A natural, and bar resets", () => {
+  const cmBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Bb4", 70, "Cm", cmBar), { key: "bb/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Eb4", 63, "Cm", cmBar), { key: "eb/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Ab4", 68, "Cm", cmBar), { key: "ab/4", drawAcc: null });
+
+  // Raised leading tone B natural and melodic A natural draw naturals and suppress duplicates in the same bar
+  assert.deepEqual(parseSpellingToVex("B4", 71, "Cm", cmBar), { key: "b/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("B4", 71, "Cm", cmBar), { key: "b/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("A4", 69, "Cm", cmBar), { key: "a/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("A4", 69, "Cm", cmBar), { key: "a/4", drawAcc: null });
+
+  // Returning to Bb and Ab within the same bar draws flat accidentals
+  assert.deepEqual(parseSpellingToVex("Bb4", 70, "Cm", cmBar), { key: "bb/4", drawAcc: "b" });
+  assert.deepEqual(parseSpellingToVex("Ab4", 68, "Cm", cmBar), { key: "ab/4", drawAcc: "b" });
+
+  // New bar resets accidental state back to Cm key signature
+  const cmNextBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("Bb4", 70, "Cm", cmNextBar), { key: "bb/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Eb4", 63, "Cm", cmNextBar), { key: "eb/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("Ab4", 68, "Cm", cmNextBar), { key: "ab/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("B4", 71, "Cm", cmNextBar), { key: "b/4", drawAcc: "n" });
+});

@@ -14,6 +14,7 @@ import someoneLikeYou from "../../internal/builtin/songs/someone-like-you.json";
 import weMalo from "../../internal/builtin/songs/we-malo.json";
 import regret from "../../internal/builtin/songs/regret.json";
 import theAbyssPianella from "../../internal/builtin/songs/the-abyss-pianella-piano.json";
+import theAbyssTheTheorist from "../../internal/builtin/songs/the-abyss-the-theorist.json";
 import alRozana from "../../internal/builtin/songs/al-rozana.json";
 import bintElShalabiya from "../../internal/builtin/songs/bint-el-shalabiya.json";
 import fogElNakhel from "../../internal/builtin/songs/fog-el-nakhel.json";
@@ -73,6 +74,7 @@ const RAW_SONGS: RawSong[] = [
   weMalo as RawSong,
   regret as RawSong,
   theAbyssPianella as RawSong,
+  theAbyssTheTheorist as RawSong,
   alRozana as RawSong,
   bintElShalabiya as RawSong,
   fogElNakhel as RawSong,
@@ -114,6 +116,7 @@ const BEST_ACC: Record<string, number> = {
   "we-malo": 92,
   "regret": 92,
   "the-abyss-pianella-piano": 92,
+  "the-abyss-the-theorist": 92,
   "al-rozana": 94,
   "bint-el-shalabiya": 92,
   "fog-el-nakhel": 88,
@@ -207,6 +210,7 @@ function demoHistory() {
       { slug: "we-malo", title: "We Malo", rh: 94, lh: 90, both: 92, pedal: 90, topSpeed: 100 },
       { slug: "regret", title: "Regret", rh: 94, lh: 90, both: 92, pedal: 89, topSpeed: 100 },
       { slug: "the-abyss-pianella-piano", title: "The Abyss (Pianella Piano)", rh: 94, lh: 90, both: 92, pedal: 90, topSpeed: 100 },
+      { slug: "the-abyss-the-theorist", title: "The Abyss (The Theorist)", rh: 94, lh: 89, both: 92, pedal: 90, topSpeed: 100 },
       { slug: "piano-five-finger-c", title: "C Position Five-Finger Patterns", rh: 96, lh: 92, both: 94, pedal: 0, topSpeed: 100 },
       { slug: "piano-finger-independence", title: "Finger Independence & Control Drills", rh: 88, lh: 84, both: 86, pedal: 0, topSpeed: 100 },
     ],
