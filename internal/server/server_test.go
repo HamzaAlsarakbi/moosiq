@@ -89,7 +89,7 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	if len(songs) < 5 {
 		t.Fatalf("expected at least 5 starter songs, got %d", len(songs))
 	}
-	var hasMerry, hasLoveMeAgain, hasMiaAndSeb bool
+	var hasMerry, hasLoveMeAgain, hasMiaAndSeb, hasSomeoneLikeYou bool
 	riedingSeen := map[string]bool{}
 	for _, s := range songs {
 		if s.Slug == "merry-go-round-of-life" {
@@ -100,6 +100,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 		}
 		if s.Slug == "mia-and-sebs-theme" {
 			hasMiaAndSeb = true
+		}
+		if s.Slug == "someone-like-you" {
+			hasSomeoneLikeYou = true
 		}
 		if s.Slug == "rieding-violin-concerto-op35-1" ||
 			s.Slug == "rieding-violin-concerto-op35-2" ||
@@ -115,6 +118,9 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	}
 	if !hasMiaAndSeb {
 		t.Fatalf("expected mia-and-sebs-theme in /api/songs")
+	}
+	if !hasSomeoneLikeYou {
+		t.Fatalf("expected someone-like-you in /api/songs")
 	}
 	for _, want := range []struct {
 		slug    string
@@ -166,6 +172,26 @@ func TestBuiltinsSeededAndAuthEnforced(t *testing.T) {
 	lmaNotes, _ := lmaPayload["notes"].([]any)
 	if len(lmaNotes) == 0 {
 		t.Fatalf("expected non-empty notes in love-me-again payload")
+	}
+
+	// Operator can fetch someone-like-you with 4/4 time signature, A major key signature, and non-empty notes.
+	req = httptest.NewRequest(http.MethodGet, "/api/songs/someone-like-you", nil)
+	req.Header.Set("Authorization", "Bearer "+opTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for someone-like-you, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var slyPayload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &slyPayload); err != nil {
+		t.Fatal(err)
+	}
+	if slyPayload["title"] != "Someone Like You" || slyPayload["timeSig"] != "4/4" || slyPayload["vfKey"] != "A" {
+		t.Fatalf("unexpected someone-like-you metadata: title=%v timeSig=%v vfKey=%v", slyPayload["title"], slyPayload["timeSig"], slyPayload["vfKey"])
+	}
+	slyNotes, _ := slyPayload["notes"].([]any)
+	if len(slyNotes) == 0 {
+		t.Fatalf("expected non-empty notes in someone-like-you payload")
 	}
 
 	// Operator can fetch merry-go-round-of-life with 3/4 time signature and Gm key signature.

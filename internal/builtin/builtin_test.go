@@ -19,8 +19,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin.Load failed: %v", err)
 	}
-	if len(entries) != 34 {
-		t.Fatalf("expected 34 built-in songs (24 piano + 10 oud), got %d", len(entries))
+	if len(entries) != 35 {
+		t.Fatalf("expected 35 built-in songs (25 piano + 10 oud), got %d", len(entries))
 	}
 
 	pianoCount := 0
@@ -66,8 +66,8 @@ func TestLoadBuiltinsIncludesPianoAndOudRepertoire(t *testing.T) {
 		}
 	}
 
-	if pianoCount != 24 {
-		t.Fatalf("expected 24 piano built-ins, got %d", pianoCount)
+	if pianoCount != 25 {
+		t.Fatalf("expected 25 piano built-ins, got %d", pianoCount)
 	}
 	if oudCount != 10 {
 		t.Fatalf("expected 10 oud built-ins, got %d", oudCount)
@@ -1297,6 +1297,309 @@ func TestLoadIncludesRiedingViolinConcertoOp35(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadIncludesSomeoneLikeYou(t *testing.T) {
+	entries, err := builtin.Load()
+	if err != nil {
+		t.Fatalf("builtin.Load: %v", err)
+	}
+
+	byIdx := map[string]int{}
+	bySlug := map[string]builtin.Entry{}
+	for i, e := range entries {
+		byIdx[e.Song.Slug] = i
+		bySlug[e.Song.Slug] = e
+	}
+
+	found, ok := bySlug["someone-like-you"]
+	if !ok {
+		t.Fatalf("expected someone-like-you in builtin.Load()")
+	}
+	if byIdx["someone-like-you"] <= byIdx["rieding-violin-concerto-op35-3"] || byIdx["someone-like-you"] >= byIdx["al-rozana"] {
+		t.Errorf("someone-like-you index = %d, want between rieding-violin-concerto-op35-3 (%d) and al-rozana (%d)",
+			byIdx["someone-like-you"], byIdx["rieding-violin-concerto-op35-3"], byIdx["al-rozana"])
+	}
+
+	s := found.Song
+	if s.Title != "Someone Like You" {
+		t.Errorf("title = %q, want %q", s.Title, "Someone Like You")
+	}
+	if !strings.Contains(s.Artist, "Adele") {
+		t.Errorf("artist = %q, want to contain Adele", s.Artist)
+	}
+	if s.Folder != "Pop Covers" {
+		t.Errorf("folder = %q, want Pop Covers", s.Folder)
+	}
+	if s.Instrument != "piano" {
+		t.Errorf("instrument = %q, want piano", s.Instrument)
+	}
+	if s.TimeSig != "4/4" {
+		t.Errorf("timeSig = %q, want 4/4", s.TimeSig)
+	}
+	if s.VFKey != "A" {
+		t.Errorf("vfKey = %q, want A", s.VFKey)
+	}
+	if s.KeySig != "A major" {
+		t.Errorf("keySig = %q, want A major", s.KeySig)
+	}
+	if s.Bars < 72 {
+		t.Errorf("bars = %d, want >= 72", s.Bars)
+	}
+	if len(s.TempoMap) == 0 || len(s.Pedals) == 0 || len(s.Dynamics) == 0 || len(s.Chords) == 0 || len(s.Notes) == 0 {
+		t.Fatalf("expected non-empty tempoMap/pedals/dynamics/chords/notes")
+	}
+
+	maxBeat := float64(s.Bars) * 4.0
+
+	for i, pt := range s.TempoMap {
+		if len(pt) != 2 || pt[0] < 0 || pt[0] > maxBeat || pt[1] < 24 || pt[1] > 300 {
+			t.Fatalf("tempoMap[%d] invalid: %v", i, pt)
+		}
+		if i > 0 && pt[0] <= s.TempoMap[i-1][0] {
+			t.Fatalf("tempoMap[%d] beat %v not strictly increasing (prev %v)", i, pt[0], s.TempoMap[i-1][0])
+		}
+	}
+
+	var chordChanges []float64
+	for i, ch := range s.Chords {
+		if ch.Beat < 0 || ch.Beat >= maxBeat || strings.TrimSpace(ch.Label) == "" {
+			t.Fatalf("chords[%d] invalid: %+v", i, ch)
+		}
+		if math.Abs(math.Mod(ch.Beat, 4.0)) > 1e-6 {
+			t.Fatalf("chords[%d] beat %v not aligned to 4/4 downbeat", i, ch.Beat)
+		}
+		if i > 0 {
+			if ch.Beat <= s.Chords[i-1].Beat {
+				t.Fatalf("chords[%d] beat %v not strictly increasing", i, ch.Beat)
+			}
+			if ch.Label != s.Chords[i-1].Label {
+				chordChanges = append(chordChanges, ch.Beat)
+			}
+		}
+	}
+
+	for i, p := range s.Pedals {
+		if p.Start < 0 || p.Start >= p.End || p.End > maxBeat {
+			t.Fatalf("pedals[%d] = [%v, %v] out of [0, %v]", i, p.Start, p.End, maxBeat)
+		}
+		if i > 0 && p.Start < s.Pedals[i-1].End-1e-6 {
+			t.Fatalf("pedals[%d] start %v overlaps previous end %v", i, p.Start, s.Pedals[i-1].End)
+		}
+		for _, cb := range chordChanges {
+			if p.Start < cb-1e-6 && p.End > cb+1e-6 {
+				t.Fatalf("pedals[%d] [%v, %v] clashes across chord change at beat %v", i, p.Start, p.End, cb)
+			}
+		}
+	}
+
+	for i, d := range s.Dynamics {
+		if d.Beat < 0 || d.Beat >= maxBeat || strings.TrimSpace(d.Mark) == "" || strings.TrimSpace(d.Touch) == "" {
+			t.Fatalf("dynamics[%d] invalid: %+v", i, d)
+		}
+		if i > 0 && d.Beat <= s.Dynamics[i-1].Beat {
+			t.Fatalf("dynamics[%d] beat %v not strictly increasing", i, d.Beat)
+		}
+	}
+
+	type noteInfo struct {
+		start float64
+		dur   float64
+		midi  int
+		hand  int
+	}
+	var allNotes []noteInfo
+	byPitch := map[int][]noteInfo{}
+	byHandOnset := [2]map[int][]noteInfo{map[int][]noteInfo{}, map[int][]noteInfo{}}
+	allOnsets := map[int][]noteInfo{}
+	minVel, maxVel := 127.0, 0.0
+	var lhVelSum, rhVelSum float64
+	var lhCount, rhCount int
+
+	for i, n := range s.Notes {
+		if len(n) != 6 {
+			t.Fatalf("note %d has %d fields, want 6", i, len(n))
+		}
+		start, okS := n[0].(float64)
+		dur, okD := n[1].(float64)
+		midiF, okM := n[2].(float64)
+		handF, okH := n[3].(float64)
+		vel, okV := n[4].(float64)
+		sp, okSp := n[5].(string)
+		if !okS || !okD || !okM || !okH || !okV || !okSp {
+			t.Fatalf("note %d invalid field types: %#v", i, n)
+		}
+		if start < 0 || start >= maxBeat || dur <= 0 || start+dur > maxBeat+1e-6 {
+			t.Fatalf("note %d [%v..%v] out of [0, %v]", i, start, start+dur, maxBeat)
+		}
+		if midiF < 21 || midiF > 108 || math.Abs(midiF-math.Round(midiF)) > 1e-6 {
+			t.Fatalf("note %d midi %v not integer in [21, 108]", i, midiF)
+		}
+		if handF != 0 && handF != 1 {
+			t.Fatalf("note %d hand %v must be 0 or 1", i, handF)
+		}
+		if vel < 1 || vel > 127 {
+			t.Fatalf("note %d vel %v outside [1, 127]", i, vel)
+		}
+		midi := int(math.Round(midiF))
+		if !validSpellingRe.MatchString(sp) {
+			t.Fatalf("note %d invalid spelling %q", i, sp)
+		}
+		if spMIDI, ok := spellingToMIDI(sp); !ok || spMIDI != midi {
+			t.Fatalf("note %d spelling %q -> MIDI %d, want %d", i, sp, spMIDI, midi)
+		}
+
+		if vel < minVel {
+			minVel = vel
+		}
+		if vel > maxVel {
+			maxVel = vel
+		}
+		h := int(handF)
+		if h == 0 {
+			lhVelSum += vel
+			lhCount++
+		} else {
+			rhVelSum += vel
+			rhCount++
+		}
+		ni := noteInfo{start: start, dur: dur, midi: midi, hand: h}
+		allNotes = append(allNotes, ni)
+		byPitch[midi] = append(byPitch[midi], ni)
+		key := int(math.Round(start * 10000))
+		byHandOnset[h][key] = append(byHandOnset[h][key], ni)
+		allOnsets[key] = append(allOnsets[key], ni)
+	}
+
+	if lhCount == 0 || rhCount == 0 {
+		t.Fatalf("expected both hands present (lh=%d, rh=%d)", lhCount, rhCount)
+	}
+	if maxVel-minVel < 30 {
+		t.Errorf("velocity span %.0f (%.0f..%.0f) < 30", maxVel-minVel, minVel, maxVel)
+	}
+	if rhVelSum/float64(rhCount) <= lhVelSum/float64(lhCount) {
+		t.Errorf("expected RH avg velocity (%.1f) > LH avg velocity (%.1f)", rhVelSum/float64(rhCount), lhVelSum/float64(lhCount))
+	}
+
+	// Same-pitch overlaps across both hands.
+	for pitch, grp := range byPitch {
+		for i := 0; i < len(grp); i++ {
+			for j := i + 1; j < len(grp); j++ {
+				a, b := grp[i], grp[j]
+				if a.start > b.start {
+					a, b = b, a
+				}
+				if a.start+a.dur > b.start+1e-6 {
+					t.Fatalf("same-pitch overlap midi %d: [%.4f..%.4f] vs %.4f", pitch, a.start, a.start+a.dur, b.start)
+				}
+			}
+		}
+	}
+
+	// Same-hand overlaps.
+	for h := 0; h < 2; h++ {
+		keys := make([]int, 0, len(byHandOnset[h]))
+		for k := range byHandOnset[h] {
+			keys = append(keys, k)
+		}
+		for i := 0; i < len(keys); i++ {
+			for j := i + 1; j < len(keys); j++ {
+				if keys[j] < keys[i] {
+					keys[i], keys[j] = keys[j], keys[i]
+				}
+			}
+		}
+		for i := 0; i < len(keys)-1; i++ {
+			nextStart := float64(keys[i+1]) / 10000.0
+			for _, ni := range byHandOnset[h][keys[i]] {
+				if ni.start+ni.dur > nextStart+1e-6 {
+					t.Fatalf("hand %d overlap at %.4f (end %.4f > next %.4f)", h, ni.start, ni.start+ni.dur, nextStart)
+				}
+			}
+		}
+	}
+
+	// Simultaneous spans <= 12st, 0 crossings, and 0 micro-staggered chords (< 0.08 beat).
+	onsetKeys := make([]int, 0, len(allOnsets))
+	for k, grp := range allOnsets {
+		onsetKeys = append(onsetKeys, k)
+		lhMin, lhMax := 999, -1
+		rhMin, rhMax := 999, -1
+		for _, ni := range grp {
+			if ni.hand == 0 {
+				if ni.midi < lhMin {
+					lhMin = ni.midi
+				}
+				if ni.midi > lhMax {
+					lhMax = ni.midi
+				}
+			} else {
+				if ni.midi < rhMin {
+					rhMin = ni.midi
+				}
+				if ni.midi > rhMax {
+					rhMax = ni.midi
+				}
+			}
+		}
+		if lhMax >= 0 && lhMax-lhMin > 12 {
+			t.Fatalf("LH span at beat %.4f is %dst (> 12)", float64(k)/10000.0, lhMax-lhMin)
+		}
+		if rhMax >= 0 && rhMax-rhMin > 12 {
+			t.Fatalf("RH span at beat %.4f is %dst (> 12)", float64(k)/10000.0, rhMax-rhMin)
+		}
+		if lhMax >= 0 && rhMin < 999 && lhMax >= rhMin {
+			t.Fatalf("hand crossing at beat %.4f: LH max %d >= RH min %d", float64(k)/10000.0, lhMax, rhMin)
+		}
+	}
+	for i := 0; i < len(onsetKeys); i++ {
+		for j := i + 1; j < len(onsetKeys); j++ {
+			if onsetKeys[j] < onsetKeys[i] {
+				onsetKeys[i], onsetKeys[j] = onsetKeys[j], onsetKeys[i]
+			}
+		}
+	}
+	for i := 0; i < len(onsetKeys)-1; i++ {
+		dt := float64(onsetKeys[i+1]-onsetKeys[i]) / 10000.0
+		if dt > 1e-6 && dt < 0.08-1e-6 {
+			t.Fatalf("micro-staggered onset %.4f -> %.4f (dt=%.4f < 0.08)", float64(onsetKeys[i])/10000.0, float64(onsetKeys[i+1])/10000.0, dt)
+		}
+	}
+
+	// Integrated cosine-eased tempoMap playback duration (~275..295s).
+	bpmAt := func(b float64) float64 {
+		m := s.TempoMap
+		if b <= m[0][0] {
+			return m[0][1]
+		}
+		if b >= m[len(m)-1][0] {
+			return m[len(m)-1][1]
+		}
+		for i := 0; i < len(m)-1; i++ {
+			b0, t0 := m[i][0], m[i][1]
+			b1, t1 := m[i+1][0], m[i+1][1]
+			if b >= b0 && b <= b1 {
+				u := (b - b0) / (b1 - b0)
+				ease := (1 - math.Cos(u*math.Pi)) / 2
+				return t0 + (t1-t0)*ease
+			}
+		}
+		return s.BPM
+	}
+	const step = 0.05
+	var totalSec float64
+	for b := 0.0; b < maxBeat; b += step {
+		db := math.Min(step, maxBeat-b)
+		totalSec += db * 60.0 / bpmAt(b+db*0.5)
+	}
+	if totalSec < 275 || totalSec > 295 {
+		t.Errorf("integrated playback duration = %.1fs, want [275s, 295s]", totalSec)
+	}
+
+	if _, err := store.ValidateSong(found.Raw); err != nil {
+		t.Fatalf("ValidateSong(someone-like-you): %v", err)
+	}
+	_ = allNotes
 }
 
 func TestLoadIncludesMiaAndSebsTheme(t *testing.T) {

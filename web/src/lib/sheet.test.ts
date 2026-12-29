@@ -14,6 +14,10 @@ test("resolveKeyAccidental covers standard sharp, flat, and neutral key signatur
   assert.equal(resolveKeyAccidental("G", "c"), "");
   assert.equal(resolveKeyAccidental("D", "f"), "#");
   assert.equal(resolveKeyAccidental("D", "c"), "#");
+  assert.equal(resolveKeyAccidental("A", "f"), "#");
+  assert.equal(resolveKeyAccidental("A", "c"), "#");
+  assert.equal(resolveKeyAccidental("A", "g"), "#");
+  assert.equal(resolveKeyAccidental("A", "d"), "");
   assert.equal(resolveKeyAccidental("C#m", "d"), "#");
   assert.equal(resolveKeyAccidental("F", "b"), "b");
   assert.equal(resolveKeyAccidental("F", "e"), "");
@@ -27,6 +31,15 @@ test("resolveKeyAccidental covers standard sharp, flat, and neutral key signatur
 });
 
 test("parseSpellingToVex tracks sharp keys, flat keys, naturals, and per-bar accidental state", () => {
+  // A major (F#, C#, G# in key sig)
+  const aBar = new Map<string, string>();
+  assert.deepEqual(parseSpellingToVex("C#5", 73, "A", aBar), { key: "c#/5", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("F#4", 66, "A", aBar), { key: "f#/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("G#4", 68, "A", aBar), { key: "g#/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("G4", 67, "A", aBar), { key: "g/4", drawAcc: "n" });
+  assert.deepEqual(parseSpellingToVex("G4", 67, "A", aBar), { key: "g/4", drawAcc: null });
+  assert.deepEqual(parseSpellingToVex("G#4", 68, "A", aBar), { key: "g#/4", drawAcc: "#" });
+
   // G major (F# in key sig)
   const gBar = new Map<string, string>();
   assert.deepEqual(parseSpellingToVex("F#4", 66, "G", gBar), { key: "f#/4", drawAcc: null });
